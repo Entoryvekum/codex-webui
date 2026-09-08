@@ -128,6 +128,8 @@ describe("Codex execution state", () => {
     expect(summarizeActivity({ type: "fileChange", status: "completed", changes: [{ path: "a.ts" }] })).toMatchObject({ label: "Edited a file", active: false, animation: "edit-files" });
     expect(summarizeActivity({ type: "webSearch", status: "failed", query: "Codex" })).toMatchObject({ label: "Search failed", active: false, tone: "error" });
     expect(summarizeActivity({ type: "imageView", status: "completed", imagePaths: ["/tmp/result.png"] })).toMatchObject({ label: "Viewed image", detail: "/tmp/result.png", category: "image", active: false });
+    expect(summarizeActivity({ type: "reasoning", status: "inProgress" })).toMatchObject({ label: "Thinking", active: true });
+    expect(summarizeActivity({ type: "reasoning", status: "completed", reasoningTokens: 3314 })).toMatchObject({ label: "Thought for 3,314 tokens", active: false });
   });
 
   test("uses native exploration verbs for file commands", () => {

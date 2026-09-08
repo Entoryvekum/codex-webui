@@ -316,6 +316,7 @@ const ZH_CN_PATTERNS = [
   [/^Review (\d+) changed files?$/, match => `审阅 ${match[1]} 个已更改文件`],
   [/^Load earlier messages \((\d+)\)$/, match => `加载更早的消息（${match[1]}）`],
   [/^Worked for (.+)$/, match => `处理耗时 ${match[1]}`],
+  [/^Thought for ([\d,]+) tokens?$/, match => `已思考 ${match[1]} tokens`],
   [/^Reasoning: (.+)$/, match => `思考强度：${translate(match[1], "zh-CN")}`],
   [/^Model: (.+)$/, match => `模型：${match[1]}`],
   [/^Profile: (.+)$/, match => `配置方案：${match[1]}`],

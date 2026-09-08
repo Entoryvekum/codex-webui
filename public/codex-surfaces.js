@@ -293,7 +293,13 @@ export function summarizeActivity(item) {
     active,
     tone: failed ? "error" : active ? "active" : "success",
   };
-  if (item.type === "reasoning") return { label: active ? "Thinking" : "Thought", detail: "", animation: "local-context", active, tone: failed ? "error" : active ? "active" : "success" };
+  if (item.type === "reasoning") {
+    const tokens = Number(item.reasoningTokens);
+    const completedLabel = Number.isFinite(tokens) && tokens > 0
+      ? `Thought for ${tokens.toLocaleString("en-US")} token${tokens === 1 ? "" : "s"}`
+      : "Thought";
+    return { label: active ? "Thinking" : completedLabel, detail: "", animation: "local-context", active, tone: failed ? "error" : active ? "active" : "success" };
+  }
   return { label: active ? "Working" : failed ? "Tool failed" : "Completed", detail: item.tool || item.type || "", animation: "local-context", active, tone: failed ? "error" : active ? "active" : "success" };
 }
 

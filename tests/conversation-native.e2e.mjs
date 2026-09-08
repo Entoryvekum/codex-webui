@@ -46,6 +46,11 @@ await page.evaluate(()=>{
   api.notify('item/completed',{turnId:'short-work-turn',item:{id:'short-command',type:'commandExecution',status:'completed',command:'pwd',aggregatedOutput:'/tmp'}});
   api.notify('item/completed',{turnId:'short-work-turn',item:{id:'short-final',type:'agentMessage',phase:'final_answer',text:'Short work completed.'}});
   api.notify('turn/completed',{turn:{id:'short-work-turn',status:'completed',durationMs:4000,items:[{id:'short-command',type:'commandExecution',status:'completed',command:'pwd',aggregatedOutput:'/tmp'},{id:'short-final',type:'agentMessage',phase:'final_answer',text:'Short work completed.'}]}});
+  api.notify('turn/started',{threadId:'message-actions-thread',turn:{id:'usage-reasoning-turn',status:'inProgress'}});
+  globalThis.__usageReasoningPending=document.querySelector('[data-turn-id="usage-reasoning-turn"] .reasoning-activity .activity-name')?.textContent?.trim();
+  api.notify('item/completed',{turnId:'usage-reasoning-turn',item:{id:'usage-final',type:'agentMessage',phase:'final_answer',text:'Reasoning tokens are available.'}});
+  api.notify('thread/tokenUsage/updated',{threadId:'message-actions-thread',turnId:'usage-reasoning-turn',tokenUsage:{last:{inputTokens:100,outputTokens:48,reasoningOutputTokens:37,totalTokens:148},total:{inputTokens:100,outputTokens:48,reasoningOutputTokens:37,totalTokens:148}}});
+  api.notify('turn/completed',{threadId:'message-actions-thread',turn:{id:'usage-reasoning-turn',status:'completed',items:[{id:'usage-final',type:'agentMessage',phase:'final_answer',text:'Reasoning tokens are available.'}]}});
 });
 await page.waitForSelector('[data-local-conversation-final-assistant]',{timeout:5000});
 
@@ -110,6 +115,7 @@ const result=await page.evaluate(()=>{
     dividerAfterFinal:!!divider&&!!final&&Boolean(final.compareDocumentPosition(divider)&Node.DOCUMENT_POSITION_FOLLOWING),
     plainTurnDividerHidden:document.querySelector('[data-turn-id="plain-turn"] [data-worked-for-divider]')?.hidden,
     reasoningTurnDividerHidden:document.querySelector('[data-turn-id="reasoning-turn"] [data-worked-for-divider]')?.hidden,
+    usageReasoning:{pending:globalThis.__usageReasoningPending,rows:document.querySelectorAll('[data-turn-id="usage-reasoning-turn"] .reasoning-activity').length,text:document.querySelector('[data-turn-id="usage-reasoning-turn"] .reasoning-activity .activity-name')?.textContent?.trim()},
     shortWorkDivider:(()=>{const node=document.querySelector('[data-turn-id="short-work-turn"] [data-worked-for-divider]'),label=node?.querySelector('span');return{hidden:node?.hidden,labelHidden:label?.hidden,labelText:label?.textContent}})(),
     citation:(()=>{const link=message?.querySelector('.file-citation');return link?{text:link.textContent,href:link.getAttribute('href'),path:link.dataset.fileReference,lineStart:link.dataset.fileLineStart,lineEnd:link.dataset.fileLineEnd,title:link.title}:null})(),
     externalLink:(()=>{const link=[...message?.querySelectorAll('a')||[]].find(link=>link.href==='https://example.com/guide');return link?{target:link.target,rel:link.rel}:null})(),
@@ -188,6 +194,7 @@ if(result.citationClick?.hash!==''||JSON.stringify(result.citationClick.detail)!
 if(result.workedForText!=='Worked for 1m 4s'||!result.dividerAfterFinal)throw new Error(`Completed work must place its duration divider after the final response: ${JSON.stringify({text:result.workedForText,after:result.dividerAfterFinal})}`);
 if(result.workedForFlexDirection!=='row'||result.workedForLineCount!==1||JSON.stringify(result.workedForChildren)!==JSON.stringify(['span','div']))throw new Error(`Worked-for unit must render an inline label and rule; got ${result.workedForFlexDirection}/${result.workedForLineCount}/${JSON.stringify(result.workedForChildren)}`);
 if(result.plainTurnDividerHidden||result.reasoningTurnDividerHidden)throw new Error(`Completed turns with final responses must render a completion divider: ${JSON.stringify({plain:result.plainTurnDividerHidden,reasoning:result.reasoningTurnDividerHidden})}`);
+if(result.usageReasoning.pending!=='Thinking'||result.usageReasoning.rows!==1||result.usageReasoning.text!=='Thought for 37 tokens')throw new Error(`Reasoning usage must update the in-progress marker in place: ${JSON.stringify(result.usageReasoning)}`);
 if(result.shortWorkDivider?.hidden||!result.shortWorkDivider?.labelHidden||result.shortWorkDivider?.labelText!=='')throw new Error(`Work completed within 60 seconds must render a plain divider: ${JSON.stringify(result.shortWorkDivider)}`);
 const type=result.markdownTypography;
 if(type.paragraph.marginTop!=='0px'||type.paragraph.marginBottom!=='11px')throw new Error(`Unexpected paragraph rhythm: ${JSON.stringify(type.paragraph)}`);

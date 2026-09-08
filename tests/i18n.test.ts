@@ -31,6 +31,7 @@ describe("WebUI i18n", () => {
     expect(translate("{percent}% used", "zh-CN", { percent: 42 })).toBe("已使用 42%");
     expect(translate("3 changed files", "zh-CN")).toBe("3 个文件已更改");
     expect(translate("Worked for 2m 8s", "zh-CN")).toBe("处理耗时 2m 8s");
+    expect(translate("Thought for 3,314 tokens", "zh-CN")).toBe("已思考 3,314 tokens");
     expect(translate("Custom (config.toml)", "zh-CN")).toBe("自定义（config.toml）");
     expect(translate("Profile defaults", "zh-CN")).toBe("配置方案默认值");
     expect(translate("Profile: bifrost", "zh-CN")).toBe("配置方案：bifrost");

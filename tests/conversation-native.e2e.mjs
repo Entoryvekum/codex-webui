@@ -25,7 +25,7 @@ await page.evaluate(()=>{
   api.notify('item/agentMessage/delta',{turnId:'native-turn',itemId:'item-6',delta:'Implemented the native conversation timeline.'});
   api.notify('item/completed',{turnId:'native-turn',item:{id:'item-6',type:'agentMessage',phase:'final_answer',content:[{type:'output_text',text:'Implemented the native conversation timeline.\n\n- Contiguous tool activity is grouped.\n- The final response is plain Markdown.\n\nUpdated [app.js](/tmp/example.ts:12-14) and [guide](https://example.com/guide).'}]}});
   api.notify('item/completed',{turnId:'native-turn',item:{id:'msg_rollout_duplicate',type:'agentMessage',phase:'final_answer',text:'Implemented the native conversation timeline.\n\n- Contiguous tool activity is grouped.\n- The final response is plain Markdown.\n\nUpdated [app.js](/tmp/example.ts:12-14) and [guide](https://example.com/guide).\n\n<oai-mem-citation>\n<citation_entries>\nMEMORY.md:1-2|note=[internal]\n</citation_entries>\n</oai-mem-citation>'}});
-  api.notify('turn/completed',{turn:{id:'native-turn',durationMs:null,startedAt:100,completedAt:104,items:[
+  api.notify('turn/completed',{turn:{id:'native-turn',status:'completed',durationMs:null,startedAt:100,completedAt:164,items:[
     {id:'native-user',type:'userMessage',content:[{type:'text',text:'Inspect the native conversation layout.'}]},
     {id:'native-commentary-1',type:'agentMessage',phase:'commentary',text:'I’ll inspect the source first.'},
     {id:'native-read',type:'commandExecution',status:'completed',command:'cat public/app.js',aggregatedOutput:'source inspected'},
@@ -37,6 +37,14 @@ await page.evaluate(()=>{
   const artifact='Artifact ready.\n\n:codex-file-citation{path="/tmp/旅行 计划.xlsx" purpose="output" artifact_kind="workbook"}';
   api.notify('item/completed',{turnId:'protocol-turn',item:{id:'item-20',type:'agentMessage',phase:'final_answer',text:artifact}});
   api.notify('item/completed',{turnId:'protocol-turn',item:{id:'msg_protocol_duplicate',type:'agentMessage',phase:'final_answer',text:`${artifact}\n\n<oai-mem-citation>\n<citation_entries>\nMEMORY.md:1-2|note=[internal]\n</citation_entries>\n</oai-mem-citation>`}});
+  api.notify('item/completed',{turnId:'plain-turn',item:{id:'plain-final',type:'agentMessage',phase:'final_answer',text:'A conversational response.'}});
+  api.notify('turn/completed',{turn:{id:'plain-turn',status:'completed',durationMs:70000,items:[{id:'plain-final',type:'agentMessage',phase:'final_answer',text:'A conversational response.'}]}});
+  api.notify('item/completed',{turnId:'reasoning-turn',item:{id:'reasoning-only',type:'reasoning',status:'completed',summary:['Considered the answer.']}});
+  api.notify('item/completed',{turnId:'reasoning-turn',item:{id:'reasoning-final',type:'agentMessage',phase:'final_answer',text:'A reasoned response.'}});
+  api.notify('turn/completed',{turn:{id:'reasoning-turn',status:'completed',durationMs:70000,items:[{id:'reasoning-only',type:'reasoning',status:'completed',summary:['Considered the answer.']},{id:'reasoning-final',type:'agentMessage',phase:'final_answer',text:'A reasoned response.'}]}});
+  api.notify('item/completed',{turnId:'short-work-turn',item:{id:'short-command',type:'commandExecution',status:'completed',command:'pwd',aggregatedOutput:'/tmp'}});
+  api.notify('item/completed',{turnId:'short-work-turn',item:{id:'short-final',type:'agentMessage',phase:'final_answer',text:'Short work completed.'}});
+  api.notify('turn/completed',{turn:{id:'short-work-turn',status:'completed',durationMs:4000,items:[{id:'short-command',type:'commandExecution',status:'completed',command:'pwd',aggregatedOutput:'/tmp'},{id:'short-final',type:'agentMessage',phase:'final_answer',text:'Short work completed.'}]}});
 });
 await page.waitForSelector('[data-local-conversation-final-assistant]',{timeout:5000});
 
@@ -60,10 +68,10 @@ const result=await page.evaluate(()=>{
   const style=message&&getComputedStyle(message);
   const user=document.querySelector('.user-message');
   const userStyle=user&&getComputedStyle(user);
-  const activities=[...document.querySelectorAll('[data-agent-activity-group]')];
+  const activities=[...nativeTurn.querySelectorAll('[data-agent-activity-group]')];
   const activity=activities[1];
   const singleActivity=activities[0];
-  const divider=document.querySelector('[data-worked-for-divider]');
+  const divider=nativeTurn.querySelector('[data-worked-for-divider]');
   const stream=document.querySelector('.turn-event-stream');
   return {
     hasLegacyAssistantMark:!!document.querySelector('.assistant-mark'),
@@ -95,7 +103,10 @@ const result=await page.evaluate(()=>{
     workedForFlexDirection:divider&&getComputedStyle(divider).flexDirection,
     workedForLineCount:divider?.querySelectorAll(':scope > div').length,
     workedForChildren:divider?[...divider.children].map(node=>node.tagName.toLowerCase()):[],
-    dividerBeforeFinal:!!divider&&!!final&&Boolean(divider.compareDocumentPosition(final)&Node.DOCUMENT_POSITION_FOLLOWING),
+    dividerAfterFinal:!!divider&&!!final&&Boolean(final.compareDocumentPosition(divider)&Node.DOCUMENT_POSITION_FOLLOWING),
+    plainTurnDividerHidden:document.querySelector('[data-turn-id="plain-turn"] [data-worked-for-divider]')?.hidden,
+    reasoningTurnDividerHidden:document.querySelector('[data-turn-id="reasoning-turn"] [data-worked-for-divider]')?.hidden,
+    shortWorkDivider:(()=>{const node=document.querySelector('[data-turn-id="short-work-turn"] [data-worked-for-divider]'),label=node?.querySelector('span');return{hidden:node?.hidden,labelHidden:label?.hidden,labelText:label?.textContent}})(),
     citation:(()=>{const link=message?.querySelector('.file-citation');return link?{text:link.textContent,href:link.getAttribute('href'),path:link.dataset.fileReference,lineStart:link.dataset.fileLineStart,lineEnd:link.dataset.fileLineEnd,title:link.title}:null})(),
     externalLink:(()=>{const link=[...message?.querySelectorAll('a')||[]].find(link=>link.href==='https://example.com/guide');return link?{target:link.target,rel:link.rel}:null})(),
     protocol:(()=>{const turn=document.querySelector('[data-turn-id="protocol-turn"]'),finals=[...turn.querySelectorAll('[data-local-conversation-final-assistant]')],link=turn.querySelector('[data-file-download]'),text=finals[0]?.textContent?.trim()||'';return{finalCount:finals.length,text,memoryVisible:/MEMORY\.md|oai-mem-citation|codex-file-citation/.test(text),link:link?{text:link.textContent,path:link.dataset.fileDownload,download:link.getAttribute('download'),href:link.getAttribute('href')}:null}})(),
@@ -161,8 +172,10 @@ if(result.citation?.text!=='app.js'||result.citation.href!=='#file-reference'||r
 if(result.externalLink?.target!=='_blank'||!result.externalLink.rel.includes('noopener')||!result.externalLink.rel.includes('noreferrer'))throw new Error(`External links must retain safe target metadata: ${JSON.stringify(result.externalLink)}`);
 if(result.protocol.finalCount!==1||result.protocol.text.replace(/\s+/g,' ')!=='Artifact ready. 旅行 计划.xlsx'||result.protocol.memoryVisible||result.protocol.link?.text!=='旅行 计划.xlsx'||result.protocol.link?.path!=='/tmp/旅行 计划.xlsx'||result.protocol.link?.download!=='旅行 计划.xlsx'||!result.protocol.link?.href.startsWith('/api/files/download?'))throw new Error(`Codex artifact citations and rollout aliases must render once without internal metadata: ${JSON.stringify(result.protocol)}`);
 if(result.citationClick?.hash!==''||JSON.stringify(result.citationClick.detail)!==JSON.stringify({path:'/tmp/example.ts',lineStart:12,lineEnd:14}))throw new Error(`File citation must preserve the conversation route and dispatch its reference: ${JSON.stringify(result.citationClick)}`);
-if(result.workedForText!=='Worked for 4s'||!result.dividerBeforeFinal)throw new Error(`Unexpected worked-for divider: ${result.workedForText}`);
-if(result.workedForFlexDirection!=='column'||result.workedForLineCount!==1||JSON.stringify(result.workedForChildren)!==JSON.stringify(['span','div']))throw new Error(`Worked-for unit must render label then one rule; got ${result.workedForFlexDirection}/${result.workedForLineCount}/${JSON.stringify(result.workedForChildren)}`);
+if(result.workedForText!=='Worked for 1m 4s'||!result.dividerAfterFinal)throw new Error(`Completed work must place its duration divider after the final response: ${JSON.stringify({text:result.workedForText,after:result.dividerAfterFinal})}`);
+if(result.workedForFlexDirection!=='row'||result.workedForLineCount!==1||JSON.stringify(result.workedForChildren)!==JSON.stringify(['span','div']))throw new Error(`Worked-for unit must render an inline label and rule; got ${result.workedForFlexDirection}/${result.workedForLineCount}/${JSON.stringify(result.workedForChildren)}`);
+if(!result.plainTurnDividerHidden||!result.reasoningTurnDividerHidden)throw new Error(`Conversation-only turns must not render a completion divider: ${JSON.stringify({plain:result.plainTurnDividerHidden,reasoning:result.reasoningTurnDividerHidden})}`);
+if(result.shortWorkDivider?.hidden||!result.shortWorkDivider?.labelHidden||result.shortWorkDivider?.labelText!=='')throw new Error(`Work completed within 60 seconds must render a plain divider: ${JSON.stringify(result.shortWorkDivider)}`);
 const type=result.markdownTypography;
 if(type.paragraph.marginTop!=='0px'||type.paragraph.marginBottom!=='11px')throw new Error(`Unexpected paragraph rhythm: ${JSON.stringify(type.paragraph)}`);
 if(type.h1.fontSize!=='24px'||type.h1.lineHeight!=='30px'||type.h1.marginTop!=='0px'||type.h1.marginBottom!=='10px')throw new Error(`Unexpected H1 typography: ${JSON.stringify(type.h1)}`);

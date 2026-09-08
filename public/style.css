@@ -2185,7 +2185,7 @@ body:not(.side-panel-open) .changes-panel {
     animation: none;
   }
 }
-/* Native Codex conversation timeline: tool activity → worked-for divider → final answer. */
+/* Native Codex conversation timeline: tool activity → final answer → completion divider. */
 :root {
   --codex-chat-font-size: 13px;
   --codex-chat-code-font-size: 12px;
@@ -2470,8 +2470,7 @@ body:not(.side-panel-open) .changes-panel {
 .worked-for-divider {
   display: flex;
   min-width: 0;
-  flex-direction: column;
-  align-items: stretch;
+  align-items: center;
   gap: 8px;
   padding: var(--conversation-item-gap) 0;
   color: var(--app-text-secondary);
@@ -2482,7 +2481,8 @@ body:not(.side-panel-open) .changes-panel {
   display: none;
 }
 .worked-for-divider>div {
-  width: 100%;
+  min-width: 0;
+  flex: 1;
   border-top: 1px solid var(--app-border-default);
 }
 .worked-for-divider>span {

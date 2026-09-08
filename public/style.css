@@ -4776,10 +4776,11 @@ body {
 }
 /* Current ChatGPT/Codex desktop sidebar and profile footer. */
 .topbar {
-  background: linear-gradient(to right,var(--app-sidebar) 0 var(--sidebar-w),var(--app-main) var(--sidebar-w) 100%);
+  grid-template-columns: minmax(0,1fr) auto;
+  background: var(--app-main);
 }
 .window-brand {
-  visibility: hidden;
+  display: none;
   border-right: 0;
 }
 .app-shell,.topbar {
@@ -5252,13 +5253,9 @@ body.sidebar-hidden .sidebar>div {
   display: flex;
   min-height: 0;
   flex-direction: column;
-  padding: 0 12px 14px;
+  padding: 10px 12px 14px;
   border-right: 1px solid var(--app-border-default);
   background: var(--app-sidebar);
-}
-.settings-nav-toolbar-spacer {
-  height: 46px;
-  flex: 0 0 46px;
 }
 .settings-nav-back {
   height: 32px;
@@ -5576,10 +5573,6 @@ body.sidebar-hidden .sidebar>div {
   .settings-nav {
     border-right: 0;
     padding-inline: 12px;
-  }
-  .settings-nav-toolbar-spacer {
-    height: 10px;
-    flex-basis: 10px;
   }
   .settings-content {
     display: none;

@@ -27,6 +27,8 @@ const result={
   hasAccountName:Boolean((await page.locator('#accountName').textContent())?.trim()),
   accountAvatar:await page.locator('#accountAvatar > img, #accountAvatar.account-initials, #accountAvatar.account-settings-icon').count(),
   accountButton:await box('#accountButton'),
+  threadTitle:await box('#threadTitle'),
+  threadPath:await box('#threadPath'),
   sidebar:await box('#sidebar'),
   newTask:await box('#newTask'),
   search:await box('#sidebarSearchPanel'),
@@ -49,6 +51,8 @@ const valid=result.title?.includes('What can I help with in')
   &&result.folderDialog===1
   &&result.hasAccountName
   &&result.accountAvatar===1
+  &&result.threadTitle.fontSize===14
+  &&result.threadPath.fontSize===14
   &&result.sidebar.width===275
   &&result.newTask.height===30
   &&result.search.width===259

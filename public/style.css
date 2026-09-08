@@ -212,6 +212,8 @@ svg {
   min-width: 0;
   padding: 0 18px;
   gap: 10px;
+  font-size: 14px;
+  line-height: 20px;
   font-weight: 580;
 }
 .thread-heading>span:first-child {
@@ -220,7 +222,7 @@ svg {
   white-space: nowrap;
 }
 .thread-heading>span:last-child {
-  font: 10px var(--mono);
+  font: 14px/20px var(--mono);
   color: var(--faint);
   overflow: hidden;
   text-overflow: ellipsis;

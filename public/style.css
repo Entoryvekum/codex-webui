@@ -4590,7 +4590,7 @@ body {
   width: 15px;
   height: 15px;
 }
-.permission-confirm-dialog {
+.confirm-dialog {
   position: fixed;
   inset: 0;
   width: min(480px,calc(100vw - 28px));
@@ -4603,30 +4603,30 @@ body {
   background: transparent;
   color: var(--app-text);
 }
-.permission-confirm-dialog::backdrop {
+.confirm-dialog::backdrop {
   background: rgba(0,0,0,.52);
   backdrop-filter: blur(2px);
 }
-.permission-confirm-card {
+.confirm-card {
   padding: 20px;
   border: 1px solid var(--app-border-default);
   border-radius: 14px;
   background: var(--app-panel);
   box-shadow: var(--app-elevation-shadow);
 }
-.permission-confirm-head {
+.confirm-head {
   display: grid;
   grid-template-columns: 24px minmax(0,1fr);
   gap: 10px;
 }
-.permission-confirm-head>.icon-slot {
+.confirm-head>.icon-slot {
   color: #e39b45;
 }
-.permission-confirm-head strong {
+.confirm-head strong {
   font-size: 16px;
   font-weight: 600;
 }
-.permission-confirm-head p {
+.confirm-head p {
   margin-top: 6px;
   color: var(--app-text-secondary);
   font-size: 12px;
@@ -4661,28 +4661,44 @@ body {
   font-size: 11px;
   line-height: 15px;
 }
-.permission-confirm-actions {
+.confirm-actions {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
 }
-.permission-confirm-actions button {
+.confirm-actions button {
   height: 32px;
   padding: 0 12px;
   border-radius: 8px;
   background: var(--app-fog);
   color: var(--app-text);
 }
-.permission-confirm-actions button:hover {
+.confirm-actions button:hover {
   background: var(--app-hover);
 }
-.permission-confirm-actions .danger {
+.confirm-actions .danger {
   background: #f1f1ef;
   color: #161616;
   font-weight: 560;
 }
-.permission-confirm-actions .danger:hover {
+.confirm-actions .danger:hover {
   background: #fff;
+}
+.thread-delete-dialog {
+  width: min(400px,calc(100vw - 28px));
+}
+.thread-delete-dialog .confirm-head>.icon-slot {
+  color: var(--app-danger);
+}
+.thread-delete-dialog .confirm-actions {
+  margin-top: 20px;
+}
+.confirm-actions .thread-delete-confirm {
+  background: var(--app-danger);
+  color: #fff;
+}
+.confirm-actions .thread-delete-confirm:hover {
+  background: color-mix(in srgb,var(--app-danger) 88%,#000);
 }
 .side-panel-terminal,.side-task-panel {
   min-height: 0;
@@ -5052,7 +5068,8 @@ body.sidebar-hidden .sidebar>div {
 }
 .thread-item {
   height: 30px;
-  padding: 0 8px 0 32px;
+  gap: 0;
+  padding: 0 4px 0 0;
   border-radius: 10px;
   color: var(--app-text-secondary);
 }
@@ -5068,8 +5085,122 @@ body.sidebar-hidden .sidebar>div {
   font-size: 14px;
   line-height: 20px;
 }
+.thread-open {
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  overflow: hidden;
+  padding-left: 32px;
+  color: inherit;
+  text-align: left;
+}
+.thread-more {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  flex: 0 0 24px;
+  place-items: center;
+  border-radius: 7px;
+  color: var(--app-text-secondary);
+  opacity: 0;
+}
+.thread-more .icon-slot,.thread-more svg {
+  width: 14px;
+  height: 14px;
+}
+.thread-item:hover .thread-more,.thread-item:focus-within .thread-more,.thread-more[aria-expanded=true] {
+  opacity: 1;
+}
+.thread-more:hover {
+  background: color-mix(in srgb,var(--app-hover) 80%,var(--app-text) 5%);
+  color: var(--app-text);
+}
+.thread-rename-form {
+  width: 100%;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px 0 28px;
+}
+.thread-rename-input {
+  min-width: 0;
+  height: 24px;
+  flex: 1;
+  padding: 0 6px;
+  border: 1px solid var(--app-border-default);
+  border-radius: 6px;
+  outline: 0;
+  background: var(--app-input);
+  color: var(--app-text);
+  font-size: 13px;
+}
+.thread-rename-input:focus {
+  border-color: color-mix(in srgb,var(--app-text) 28%,transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb,var(--app-text) 5%,transparent);
+}
+.thread-rename-form button {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  flex: 0 0 22px;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--app-text-secondary);
+}
+.thread-rename-form button:hover:not(:disabled) {
+  background: var(--app-hover);
+  color: var(--app-text);
+}
+.thread-rename-form button:disabled {
+  cursor: default;
+  opacity: .4;
+}
+.thread-rename-form .icon-slot,.thread-rename-form svg {
+  width: 13px;
+  height: 13px;
+}
 .thread-meta {
   display: none;
+}
+.thread-action-menu {
+  position: fixed;
+  z-index: 220;
+  width: 148px;
+  padding: 4px;
+  border: 1px solid var(--app-border-default);
+  border-radius: 10px;
+  background: var(--app-panel);
+  color: var(--app-text);
+  box-shadow: var(--app-elevation-shadow);
+}
+.thread-action-menu[hidden] {
+  display: none;
+}
+.thread-action-menu button {
+  width: 100%;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  border-radius: 7px;
+  color: var(--app-text);
+  font-size: 13px;
+  text-align: left;
+}
+.thread-action-menu button:hover,.thread-action-menu button:focus-visible {
+  background: var(--app-hover);
+  outline: 0;
+}
+.thread-action-menu button.danger {
+  color: var(--app-danger);
+}
+.thread-action-menu .icon-slot,.thread-action-menu svg {
+  width: 15px;
+  height: 15px;
 }
 .sidebar-footer {
   padding: 0 8px;

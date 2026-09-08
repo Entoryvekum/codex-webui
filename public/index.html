@@ -222,6 +222,10 @@
     <div class="bottom-panel-utility" id="bottomPanelUtility" hidden><span class="icon-slot" id="bottomPanelIcon"></span><div><h2 id="bottomPanelUtilityTitle"></h2><p id="bottomPanelDescription"></p></div><button id="bottomPanelAction" type="button" hidden></button></div>
   </section>
 </div>
+<div class="thread-action-menu" id="threadActionMenu" role="menu" aria-label="Chat options" hidden>
+  <button type="button" id="renameThreadAction" role="menuitem"><span class="icon-slot" data-icon="pencil"></span><span>Rename</span></button>
+  <button type="button" class="danger" id="deleteThreadAction" role="menuitem"><span class="icon-slot" data-icon="trash2"></span><span>Delete</span></button>
+</div>
 <dialog class="folder-dialog" id="folderDialog">
   <form method="dialog" class="folder-card">
     <div class="folder-head"><div><strong>Project</strong><span>Choose where new tasks should work.</span></div><button class="icon-button" value="cancel" aria-label="Close"><span class="icon-slot" data-icon="x"></span></button></div>
@@ -271,15 +275,21 @@
     </main>
   </div>
 </dialog>
-<dialog class="permission-confirm-dialog" id="fullAccessDialog" aria-labelledby="fullAccessTitle">
-  <form method="dialog" class="permission-confirm-card">
-    <div class="permission-confirm-head"><span class="icon-slot" data-icon="triangleAlert"></span><div><strong id="fullAccessTitle">Turn on Full Access?</strong><p>Codex will be able to run commands, use the internet, and create and edit files anywhere on this computer without your permission.</p></div></div>
+<dialog class="confirm-dialog" id="fullAccessDialog" aria-labelledby="fullAccessTitle">
+  <form method="dialog" class="confirm-card">
+    <div class="confirm-head"><span class="icon-slot" data-icon="triangleAlert"></span><div><strong id="fullAccessTitle">Turn on Full Access?</strong><p>Codex will be able to run commands, use the internet, and create and edit files anywhere on this computer without your permission.</p></div></div>
     <div class="permission-risk-list">
       <div><span class="icon-slot" data-icon="file"></span><span><strong>Files and folders</strong><small>Read, create, modify, upload, or delete files anywhere on this computer</small></span></div>
       <div><span class="icon-slot" data-icon="terminal"></span><span><strong>Terminal commands</strong><small>Run commands, install software, and change system settings</small></span></div>
       <div><span class="icon-slot" data-icon="globe"></span><span><strong>Internet and connected apps</strong><small>Access websites, send data, and use enabled plugins</small></span></div>
     </div>
-    <div class="permission-confirm-actions"><button value="cancel">Cancel</button><button type="button" class="danger" id="confirmFullAccess">Confirm</button></div>
+    <div class="confirm-actions"><button value="cancel">Cancel</button><button type="button" class="danger" id="confirmFullAccess">Confirm</button></div>
+  </form>
+</dialog>
+<dialog class="confirm-dialog thread-delete-dialog" id="threadDeleteDialog" aria-labelledby="threadDeleteTitle" aria-describedby="threadDeleteDescription">
+  <form method="dialog" class="confirm-card">
+    <div class="confirm-head"><span class="icon-slot" data-icon="trash2"></span><div><strong id="threadDeleteTitle">Delete chat?</strong><p id="threadDeleteDescription">This chat will be permanently deleted.</p></div></div>
+    <div class="confirm-actions"><button value="cancel">Cancel</button><button type="button" class="danger thread-delete-confirm" id="confirmThreadDelete">Delete</button></div>
   </form>
 </dialog>
 <dialog class="image-viewer" id="imageViewer" aria-labelledby="imageViewerTitle">

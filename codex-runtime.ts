@@ -174,12 +174,21 @@ export class CodexRuntime {
         let params = message.params || {};
         if (method === "thread/list") params = { ...params, modelProviders: [this.modelProvider] };
         if (method === "thread/start" || method === "thread/resume" || method === "thread/fork") params = { ...params, modelProvider: this.modelProvider };
-        if (["thread/resume", "thread/fork", "thread/revert", "thread/turns/list", "turn/start", "turn/steer", "turn/interrupt", "host/thread/live"].includes(method)) {
+        if (["thread/resume", "thread/fork", "thread/revert", "thread/name/set", "thread/delete", "thread/turns/list", "turn/start", "turn/steer", "turn/interrupt", "host/thread/live"].includes(method)) {
           await this.assertThreadProvider(params.threadId);
+        }
+        if (method === "thread/name/set") {
+          const name = typeof params.name === "string" ? params.name.trim() : "";
+          if (!name || name.length > 110) throw new Error("Thread name must be between 1 and 110 characters");
+          params = { threadId: params.threadId, name };
         }
         const result = message.method === "host/thread/live"
           ? await this.readLiveThread(params.threadId)
           : await this.request(message.method, params);
+        if (method === "thread/delete") {
+          this.threadPaths.delete(params.threadId);
+          this.threadProviders.delete(params.threadId);
+        }
         if (["thread/list", "thread/read", "thread/start", "thread/resume", "thread/fork", "thread/revert"].includes(method)) this.assertResultProvider(result);
         this.recordThreadPathsFromRpc(result);
         this.recordReviewDiffsFromRpc(message.method, params, result);
@@ -240,6 +249,10 @@ export class CodexRuntime {
     }
     if (!message.method) return;
     if (message.method === "account/updated") this.accountLoader.invalidate();
+    if (message.method === "thread/deleted" && typeof message.params?.threadId === "string") {
+      this.threadPaths.delete(message.params.threadId);
+      this.threadProviders.delete(message.params.threadId);
+    }
     if (message.method === "turn/diff/updated") this.reviewDiffs.record(message.params || {});
     if (message.method === "item/fileChange/patchUpdated") this.recordFileChangeDiff(message.params || {});
     if (message.method === "item/completed" && message.params?.item?.type === "fileChange") {

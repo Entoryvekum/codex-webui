@@ -9,6 +9,7 @@ describe("Codex icon assets", () => {
     expect(codexIconNodes.panelBottom).toContain("M3 15h18");
     expect(codexIconNodes.refreshCw).toContain("M3 12a9 9 0 0 1 9-9");
     expect(codexIconNodes.folderOpen).toContain("m6 14 1.5-2.9");
+    expect(codexIconNodes.trash2).toContain("M19 6v14");
   });
 
   test("renders the monochrome Codex knot without the application icon or wordmark glyphs", () => {

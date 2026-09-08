@@ -26,16 +26,16 @@ async function waitFor(check, timeout = 20_000) {
   throw new Error('Timed out waiting for profile test server');
 }
 
-async function rpc(port, profile) {
+async function rpc(port, profile, method = 'model/list', params = { limit: 1 }) {
   const suffix = profile ? `?profile=${encodeURIComponent(profile)}` : '';
   const response = await fetch(`http://127.0.0.1:${port}/api/rpc${suffix}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ id: 1, method: 'model/list', params: { limit: 1 } }),
+    body: JSON.stringify({ id: 1, method, params }),
   });
   const body = await response.json();
   if (!response.ok || body.type !== 'rpc/result') throw new Error(body.error || 'Profile RPC failed');
-  return body.result.data[0].model;
+  return body.result;
 }
 
 const fakeRoot = mkdtempSync(join(tmpdir(), 'codex-webui-profile-'));
@@ -49,6 +49,7 @@ const expected = ['app-server', '--stdio'];
 if (JSON.stringify(args) !== JSON.stringify(expected)) process.exit(9);
 const config = fs.readFileSync(path.join(process.env.CODEX_HOME, 'config.toml'), 'utf8');
 const model = config.match(/^model\\s*=\\s*"([^"]+)"/m)?.[1];
+const provider = config.match(/^model_provider\\s*=\\s*"([^"]+)"/m)?.[1] || 'openai';
 if (!model) process.exit(8);
 const input = readline.createInterface({ input: process.stdin });
 input.on('line', line => {
@@ -56,16 +57,22 @@ input.on('line', line => {
   if (message.id == null) return;
   const result = message.method === 'initialize'
     ? { codexHome: process.env.CODEX_HOME }
+    : message.method === 'config/read'
+      ? { config: { model_provider: provider } }
     : message.method === 'model/list'
       ? { data: [{ model, isDefault: true }] }
+      : message.method === 'thread/list'
+        ? { data: message.params.modelProviders?.includes(provider) ? [{ id: 'thread-' + provider, modelProvider: provider }] : [] }
+        : message.method === 'thread/read'
+          ? { thread: { id: message.params.threadId, modelProvider: message.params.threadId.replace(/^thread-/, '') } }
       : {};
   process.stdout.write(JSON.stringify({ id: message.id, result }) + '\\n');
 });
 `);
 chmodSync(fakeCodex, 0o755);
-writeFileSync(join(fakeRoot, 'config.toml'), 'model = "model-default"\n[shared]\nvalue = "base"\n');
-writeFileSync(join(fakeRoot, 'work.config.toml'), 'model = "model-work"\n');
-writeFileSync(join(fakeRoot, 'deep-review_2.config.toml'), 'model = "model-deep-review_2"\n[shared]\nextra = "profile"\n');
+writeFileSync(join(fakeRoot, 'config.toml'), 'model = "model-default"\nmodel_provider = "openai"\n[shared]\nvalue = "base"\n');
+writeFileSync(join(fakeRoot, 'work.config.toml'), 'model = "model-work"\nmodel_provider = "local"\n');
+writeFileSync(join(fakeRoot, 'deep-review_2.config.toml'), 'model = "model-deep-review_2"\nmodel_provider = "bifrost"\n[shared]\nextra = "profile"\n');
 
 const port = await freePort();
 const server = Bun.spawn(['bun', 'server.ts'], {
@@ -77,18 +84,30 @@ const server = Bun.spawn(['bun', 'server.ts'], {
 
 try {
   await waitFor(async () => (await fetch(`http://127.0.0.1:${port}/api/health`)).json().then(body => body.codex));
-  const [defaultModel, workModel, reviewModel] = await Promise.all([
+  const [defaultModels, workModels, reviewModels] = await Promise.all([
     rpc(port, null),
     rpc(port, 'work'),
     rpc(port, 'deep-review_2'),
   ]);
-  const defaultAgain = await rpc(port, null);
+  const defaultModel = defaultModels.data[0].model;
+  const workModel = workModels.data[0].model;
+  const reviewModel = reviewModels.data[0].model;
+  const defaultAgain = (await rpc(port, null)).data[0].model;
+  const [defaultThreads, workThreads, reviewThreads] = await Promise.all([
+    rpc(port, null, 'thread/list', { limit: 10, modelProviders: [] }),
+    rpc(port, 'work', 'thread/list', { limit: 10, modelProviders: ['openai'] }),
+    rpc(port, 'deep-review_2', 'thread/list', { limit: 10 }),
+  ]);
+  let crossProviderError = '';
+  try { await rpc(port, 'work', 'thread/read', { threadId: 'thread-openai', includeTurns: true }); }
+  catch (error) { crossProviderError = String(error?.message || error); }
   const invalid = await fetch(`http://127.0.0.1:${port}/api/health?profile=../bad`);
   const invalidBody = await invalid.json();
   const missing = await fetch(`http://127.0.0.1:${port}/api/health?profile=missing`);
   const missingBody = await missing.json();
-  console.log(JSON.stringify({ defaultModel, workModel, reviewModel, defaultAgain, invalidStatus: invalid.status, invalidError: invalidBody.error, missingStatus: missing.status, missingError: missingBody.error }, null, 2));
-  if (defaultModel !== 'model-default' || defaultAgain !== 'model-default' || workModel !== 'model-work' || reviewModel !== 'model-deep-review_2' || invalid.status !== 400 || !/Invalid Codex profile/.test(invalidBody.error || '') || missing.status !== 404 || missingBody.error !== 'Codex profile not found: missing') process.exitCode = 1;
+  const threadIds = [defaultThreads.data[0]?.id, workThreads.data[0]?.id, reviewThreads.data[0]?.id];
+  console.log(JSON.stringify({ defaultModel, workModel, reviewModel, defaultAgain, threadIds, crossProviderError, invalidStatus: invalid.status, invalidError: invalidBody.error, missingStatus: missing.status, missingError: missingBody.error }, null, 2));
+  if (defaultModel !== 'model-default' || defaultAgain !== 'model-default' || workModel !== 'model-work' || reviewModel !== 'model-deep-review_2' || JSON.stringify(threadIds) !== JSON.stringify(['thread-openai', 'thread-local', 'thread-bifrost']) || !/Thread not found/.test(crossProviderError) || invalid.status !== 400 || !/Invalid Codex profile/.test(invalidBody.error || '') || missing.status !== 404 || missingBody.error !== 'Codex profile not found: missing') process.exitCode = 1;
 } finally {
   server.kill('SIGTERM');
   await Promise.race([server.exited, Bun.sleep(7000)]);

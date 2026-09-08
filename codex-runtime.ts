@@ -34,7 +34,9 @@ export class CodexRuntime {
   private readonly pending = new Map<number, PendingRequest>();
   private readonly liveSessions = new LiveSessionStore();
   private readonly threadPaths = new Map<string, string>();
+  private readonly threadProviders = new Map<string, string>();
   private codexSessionsRoot: string;
+  private modelProvider = "openai";
   private seq = 1;
   private codex: ChildProcessWithoutNullStreams | null = null;
   private stdoutBuffer = "";
@@ -168,10 +170,17 @@ export class CodexRuntime {
     if (message?.type === "rpc") {
       try {
         if (!isAllowedBrowserRpcMethod(message.method)) throw new Error("RPC method is not available to browser clients");
-        const params = message.params || {};
+        const method = message.method;
+        let params = message.params || {};
+        if (method === "thread/list") params = { ...params, modelProviders: [this.modelProvider] };
+        if (method === "thread/start" || method === "thread/resume") params = { ...params, modelProvider: this.modelProvider };
+        if (["thread/resume", "thread/turns/list", "turn/start", "turn/steer", "turn/interrupt", "host/thread/live"].includes(method)) {
+          await this.assertThreadProvider(params.threadId);
+        }
         const result = message.method === "host/thread/live"
           ? await this.readLiveThread(params.threadId)
           : await this.request(message.method, params);
+        if (["thread/list", "thread/read", "thread/start", "thread/resume"].includes(method)) this.assertResultProvider(result);
         this.recordThreadPathsFromRpc(result);
         this.recordReviewDiffsFromRpc(message.method, params, result);
         return { type: "rpc/result", id, result };
@@ -209,6 +218,8 @@ export class CodexRuntime {
     });
     this.sendRaw({ method: "initialized", params: {} });
     if (typeof result?.codexHome === "string") this.codexSessionsRoot = resolve(result.codexHome, "sessions");
+    const config = await this.request("config/read", { includeLayers: false, cwd: this.options.defaultCwd });
+    if (typeof config?.config?.model_provider === "string" && config.config.model_provider) this.modelProvider = config.config.model_provider;
     this.connected = true;
     this.broadcast({ type: "bridge/status", status: "connected", info: result, profile: this.profile });
   }
@@ -258,7 +269,25 @@ export class CodexRuntime {
     const threads = [result?.thread, ...(Array.isArray(result?.data) ? result.data : [])].filter(Boolean);
     for (const thread of threads) {
       if (typeof thread?.id === "string" && typeof thread?.path === "string") this.threadPaths.set(thread.id, thread.path);
+      if (typeof thread?.id === "string" && typeof thread?.modelProvider === "string") this.threadProviders.set(thread.id, thread.modelProvider);
     }
+  }
+
+  private assertResultProvider(result: any) {
+    const threads = [result?.thread, ...(Array.isArray(result?.data) ? result.data : [])].filter(Boolean);
+    if (threads.some(thread => thread?.modelProvider !== this.modelProvider)) throw new Error("Thread not found");
+  }
+
+  private async assertThreadProvider(threadId: unknown) {
+    if (typeof threadId !== "string" || !threadId) throw new Error("Invalid thread id");
+    const known = this.threadProviders.get(threadId);
+    if (known) {
+      if (known !== this.modelProvider) throw new Error("Thread not found");
+      return;
+    }
+    const result = await this.request("thread/read", { threadId, includeTurns: false });
+    this.assertResultProvider(result);
+    this.recordThreadPathsFromRpc(result);
   }
 
   private async readLiveThread(threadId: unknown) {

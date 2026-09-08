@@ -290,6 +290,7 @@ const server = createServer(async (req, res) => {
     runtime.start();
     runtime.sseClients.add(res);
     res.write(`data: ${JSON.stringify({ type: "bridge/status", status: runtime.connected ? "connected" : "connecting", profile })}\n\n`);
+    runtime.replayPendingServerRequests(message => res.write(`data: ${JSON.stringify(message)}\n\n`));
     req.on("close", () => runtime.sseClients.delete(res));
     return;
   }
@@ -574,6 +575,7 @@ wss.on("connection", (client, req) => {
   runtime.start();
   runtime.clients.add(client);
   client.send(JSON.stringify({ type: "bridge/status", status: runtime.connected ? "connected" : "connecting", profile }));
+  runtime.replayPendingServerRequests(message => client.send(JSON.stringify(message)));
   client.on("message", (raw) => {
     try { runtime.handleClient(client, JSON.parse(String(raw))); }
     catch (error) { client.send(JSON.stringify({ type: "rpc/error", error: String(error) })); }

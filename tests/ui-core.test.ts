@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, createTurnWindow, filterAppModels, getComposerAutocomplete, resolveComposerPlaceholder, selectModelState } from "../public/ui-core.js";
+import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, createTurnWindow, filterAppModels, getComposerAutocomplete, mergeThreadSummaries, resolveComposerPlaceholder, selectModelState } from "../public/ui-core.js";
 
 describe("conversation turn window", () => {
   test("uses a small default page for fast first paint", () => {
@@ -32,6 +32,20 @@ describe("latest request gate", () => {
     const currentRequest = gate.next();
     expect(gate.isCurrent(oldRequest)).toBe(false);
     expect(gate.isCurrent(currentRequest)).toBe(true);
+  });
+});
+
+describe("thread summary pages", () => {
+  const first = [{ id: "a", name: "A" }, { id: "b", name: "B" }];
+
+  test("appends a page without duplicating overlapping sessions", () => {
+    expect(mergeThreadSummaries(first, [{ id: "b", name: "B updated" }, { id: "c", name: "C" }], "append"))
+      .toEqual([{ id: "a", name: "A" }, { id: "b", name: "B updated" }, { id: "c", name: "C" }]);
+  });
+
+  test("refreshes the newest page while preserving pages already loaded", () => {
+    expect(mergeThreadSummaries(first, [{ id: "new", name: "New" }, { id: "a", name: "A updated" }], "refresh"))
+      .toEqual([{ id: "new", name: "New" }, { id: "a", name: "A updated" }, { id: "b", name: "B" }]);
   });
 });
 

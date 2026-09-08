@@ -40,6 +40,8 @@ describe("WebUI i18n", () => {
     expect(translate("Choose project folder", "zh-CN")).toBe("选择项目文件夹");
     expect(translate("No side tasks", "zh-CN")).toBe("没有子任务");
     expect(translate("This will permanently delete “{title}”.", "zh-CN", { title: "测试对话" })).toBe("这将永久删除“测试对话”。");
+    expect(translate("Reconnecting to Codex…", "zh-CN")).toBe("正在重新连接 Codex…");
+    expect(translate("Load more", "zh-CN")).toBe("加载更多");
     expect(translate("This task is currently running in another Codex app or CLI. Close it there, then try again.", "zh-CN")).toContain("另一个 Codex 应用或 CLI");
   });
 

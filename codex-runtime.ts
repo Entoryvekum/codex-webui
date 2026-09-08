@@ -32,6 +32,7 @@ export class CodexRuntime {
   connected = false;
 
   private readonly pending = new Map<number, PendingRequest>();
+  private readonly pendingServerRequests = new Map<number, any>();
   private readonly liveSessions = new LiveSessionStore();
   private readonly threadPaths = new Map<string, string>();
   private readonly threadProviders = new Map<string, string>();
@@ -89,6 +90,7 @@ export class CodexRuntime {
       this.broadcast({ type: "bridge/status", status: "disconnected", code, signal, profile: this.profile });
       for (const item of this.pending.values()) item.reject(new Error("Codex app-server exited"));
       this.pending.clear();
+      this.pendingServerRequests.clear();
       if (this.codex === child) this.codex = null;
       if (this.options.isShuttingDown()) {
         this.dispose();
@@ -118,6 +120,7 @@ export class CodexRuntime {
     this.restartTimer = null;
     for (const item of this.pending.values()) item.reject(new Error("Codex WebUI is shutting down"));
     this.pending.clear();
+    this.pendingServerRequests.clear();
     for (const client of this.clients) client.terminate();
     this.clients.clear();
     for (const client of this.sseClients) client.end();
@@ -165,6 +168,10 @@ export class CodexRuntime {
     for (const client of this.sseClients) if (!client.writableEnded) client.write(`data: ${text}\n\n`);
   }
 
+  replayPendingServerRequests(send: (message: any) => void) {
+    for (const request of this.pendingServerRequests.values()) send({ type: "codex/request", payload: request });
+  }
+
   async dispatchBrowserMessage(message: any) {
     const id = message?.id;
     if (message?.type === "rpc") {
@@ -199,12 +206,16 @@ export class CodexRuntime {
     }
     if (message?.type === "codex/response") {
       if (!Number.isSafeInteger(message.requestId)) throw new Error("Invalid Codex request id");
+      if (!this.pendingServerRequests.has(message.requestId)) throw new Error("Codex request is no longer pending");
       this.sendRaw({ id: message.requestId, result: message.result });
+      this.pendingServerRequests.delete(message.requestId);
       return { type: "ack" };
     }
     if (message?.type === "codex/error") {
       if (!Number.isSafeInteger(message.requestId)) throw new Error("Invalid Codex request id");
+      if (!this.pendingServerRequests.has(message.requestId)) throw new Error("Codex request is no longer pending");
       this.sendRaw({ id: message.requestId, error: message.error });
+      this.pendingServerRequests.delete(message.requestId);
       return { type: "ack" };
     }
     if (message?.type === "ping") return { type: "pong" };
@@ -244,11 +255,13 @@ export class CodexRuntime {
       }
     }
     if (message.id !== undefined && message.method) {
+      this.pendingServerRequests.set(Number(message.id), message);
       this.broadcast({ type: "codex/request", payload: message });
       return;
     }
     if (!message.method) return;
     if (message.method === "account/updated") this.accountLoader.invalidate();
+    if (message.method === "serverRequest/resolved") this.pendingServerRequests.delete(Number(message.params?.requestId));
     if (message.method === "thread/deleted" && typeof message.params?.threadId === "string") {
       this.threadPaths.delete(message.params.threadId);
       this.threadProviders.delete(message.params.threadId);

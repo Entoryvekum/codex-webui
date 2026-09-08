@@ -8,6 +8,29 @@ export function createLatestRequestGate() {
   };
 }
 
+export function mergeThreadSummaries(current, incoming, mode = "replace") {
+  const existing = Array.isArray(current) ? current : [];
+  const page = Array.isArray(incoming) ? incoming : [];
+  if (mode === "replace") return [...page];
+
+  const mergedById = new Map(existing.map((thread) => [thread.id, thread]));
+  for (const thread of page) mergedById.set(thread.id, { ...(mergedById.get(thread.id) || {}), ...thread });
+
+  if (mode === "refresh") {
+    const refreshedIds = new Set(page.map((thread) => thread.id));
+    return [
+      ...page.map((thread) => mergedById.get(thread.id)),
+      ...existing.filter((thread) => !refreshedIds.has(thread.id)),
+    ];
+  }
+
+  const existingIds = new Set(existing.map((thread) => thread.id));
+  return [
+    ...existing.map((thread) => mergedById.get(thread.id)),
+    ...page.filter((thread) => !existingIds.has(thread.id)),
+  ];
+}
+
 export function createTurnWindow(turns, pageSize = DEFAULT_TURN_PAGE_SIZE, currentStart, loadMore = 0) {
   const total = Array.isArray(turns) ? turns.length : 0;
   const safePage = Math.max(1, pageSize);

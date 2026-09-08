@@ -45,4 +45,28 @@ describe("Codex thread actions", () => {
     expect(crossProvider).toMatchObject({ type: "rpc/error", id: 4 });
     expect(crossProvider.error).toContain("Thread not found");
   });
+
+  test("replays an unanswered approval after the browser reconnects", async () => {
+    const runtime = threadActionRuntime();
+    const internal = runtime as any;
+    const request = { id: 71, method: "item/commandExecution/requestApproval", params: { command: "pwd" } };
+    internal.handleCodex(request);
+
+    const replayed: any[] = [];
+    runtime.replayPendingServerRequests(message => replayed.push(message));
+    expect(replayed).toEqual([{ type: "codex/request", payload: request }]);
+
+    const sent: any[] = [];
+    internal.sendRaw = (message: any) => sent.push(message);
+    expect(await runtime.dispatchBrowserMessage({ type: "codex/response", requestId: 71, result: { decision: "accept" } })).toEqual({ type: "ack" });
+    expect(sent).toEqual([{ id: 71, result: { decision: "accept" } }]);
+    const afterResponse: any[] = [];
+    runtime.replayPendingServerRequests(message => afterResponse.push(message));
+    expect(afterResponse).toEqual([]);
+
+    internal.handleCodex({ ...request, id: 72 });
+    internal.handleCodex({ method: "serverRequest/resolved", params: { threadId: "own-thread", requestId: 72 } });
+    runtime.replayPendingServerRequests(message => afterResponse.push(message));
+    expect(afterResponse).toEqual([]);
+  });
 });

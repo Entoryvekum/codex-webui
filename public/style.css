@@ -5003,6 +5003,27 @@ body.sidebar-hidden .sidebar>div {
   padding: 0;
   scrollbar-color: var(--app-border-default) transparent;
 }
+.thread-load-more {
+  width: 100%;
+  min-height: 30px;
+  margin-top: 4px;
+  border-radius: 10px;
+  color: var(--app-text-secondary);
+  font-size: 13px;
+}
+.thread-load-more:hover,.thread-load-more:focus-visible {
+  background: var(--app-hover);
+  color: var(--app-text);
+}
+.thread-list-progress {
+  padding: 8px;
+  color: var(--app-text-tertiary);
+  font-size: 12px;
+  text-align: center;
+}
+.thread-list-progress.error {
+  color: var(--danger);
+}
 .sidebar-project-group {
   display: flex;
   flex-direction: column;
@@ -5875,4 +5896,25 @@ body.sidebar-hidden .sidebar>div {
   .settings-row:not(.settings-toggle-row)>span:last-child {
     max-width: 52%;
   }
+}
+
+.connection-notice {
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  transform: translateX(-50%);
+  padding: 6px 10px;
+  border: 1px solid var(--app-border-default);
+  border-radius: 9px;
+  background: var(--app-panel);
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  pointer-events: none;
+}
+.connection-notice[hidden] {
+  display: none;
 }

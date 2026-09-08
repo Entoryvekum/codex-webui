@@ -13,6 +13,7 @@ await page.goto(process.env.CODEX_WEBUI_TEST_URL||'http://127.0.0.1:8899',{waitU
 await page.waitForFunction(()=>globalThis.__codexWebuiDebug);
 await page.evaluate(()=>{
   const api=globalThis.__codexWebuiDebug;
+  api.state.active={id:'message-actions-thread',name:'Message actions',cwd:api.state.config.defaultCwd,turns:[],canAcceptDirectInput:true};
   document.querySelector('#conversation').replaceChildren();
   api.notify('item/completed',{turnId:'optimistic-turn',item:{id:'local-native-user',type:'userMessage',content:[{type:'text',text:'Inspect the native conversation layout.'}]}});
   api.notify('item/completed',{turnId:'native-turn',item:{id:'native-user',type:'userMessage',content:[{type:'text',text:'Inspect the native conversation layout.'}]}});
@@ -88,6 +89,9 @@ const result=await page.evaluate(()=>{
     userLineHeight:userStyle?.lineHeight,
     userFontFamily:userStyle?.fontFamily,
     userMessageCount:document.querySelectorAll('.user-message').length,
+    editAction:document.querySelector('.user-message-actions .message-action-button')?.title,
+    forkAction:final?.querySelector('.assistant-message-actions .message-action-button')?.title,
+    commentaryActions:commentaries.reduce((count,node)=>count+node.querySelectorAll('.message-action-button').length,0),
     activityGroupCount:activities.length,
     activityRows:activities.map(group=>group.querySelectorAll('.activity-item').length),
     singleActivityDirect:singleActivity?.classList.contains('single')&&getComputedStyle(singleActivity.querySelector('.activity-summary')).display==='none'&&getComputedStyle(singleActivity.querySelector('.activity-items')).display!=='none',
@@ -112,6 +116,13 @@ const result=await page.evaluate(()=>{
     protocol:(()=>{const turn=document.querySelector('[data-turn-id="protocol-turn"]'),finals=[...turn.querySelectorAll('[data-local-conversation-final-assistant]')],link=turn.querySelector('[data-file-download]'),text=finals[0]?.textContent?.trim()||'';return{finalCount:finals.length,text,memoryVisible:/MEMORY\.md|oai-mem-citation|codex-file-citation/.test(text),link:link?{text:link.textContent,path:link.dataset.fileDownload,download:link.getAttribute('download'),href:link.getAttribute('href')}:null}})(),
   };
 });
+await page.click('.user-message-actions .message-action-button');
+result.inlineEdit=await page.evaluate(()=>({
+  value:document.querySelector('.user-message-editor textarea')?.value,
+  originalHidden:getComputedStyle(document.querySelector('.user-message')).display==='none',
+  editorVisible:getComputedStyle(document.querySelector('.user-message-editor')).display!=='none',
+}));
+await page.click('.user-message-edit-cancel');
 result.citationClick=await page.evaluate(()=>new Promise(resolve=>{
   addEventListener('codex-webui:file-reference',event=>resolve({detail:event.detail,hash:location.hash}),{once:true});
   document.querySelector('.file-citation').click();
@@ -157,6 +168,8 @@ if(result.userFontSize!=='13px'||result.userLineHeight!=='21px')throw new Error(
 if(!result.fontFamily?.includes('-apple-system')||result.fontFamily?.includes('Inter'))throw new Error(`Expected native system font stack, got ${result.fontFamily}`);
 if(!result.userFontFamily?.includes('-apple-system')||result.userFontFamily?.includes('Inter'))throw new Error(`Expected native user system font stack, got ${result.userFontFamily}`);
 if(result.userMessageCount!==1)throw new Error(`Optimistic and server user messages must reconcile to one bubble; got ${result.userMessageCount}`);
+if(result.editAction!=='Edit'||result.forkAction!=='Fork'||result.commentaryActions!==0)throw new Error(`Completed user/final messages must expose only their matching actions: ${JSON.stringify(result)}`);
+if(result.inlineEdit?.value!=='Inspect the native conversation layout.'||!result.inlineEdit.originalHidden||!result.inlineEdit.editorVisible)throw new Error(`Edit must open inside the original user-message bubble: ${JSON.stringify(result.inlineEdit)}`);
 if(result.activityGroupCount!==2||JSON.stringify(result.activityRows)!==JSON.stringify([1,2]))throw new Error(`Only contiguous tools may share a group: ${JSON.stringify(result.activityRows)}`);
 if(!result.singleActivityDirect)throw new Error('A standalone tool must render directly without a redundant summary row');
 if(result.readRow?.text!=='Read public/app.js'||result.readRow.role!==null||result.readRow.ariaExpanded!==null||!result.readRow.labelAndDetailInline||result.readRow.outputText!==''||!result.readRow.outputHidden)throw new Error(`File reads must be a native single-line, non-expandable activity: ${JSON.stringify(result.readRow)}`);

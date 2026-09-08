@@ -173,14 +173,14 @@ export class CodexRuntime {
         const method = message.method;
         let params = message.params || {};
         if (method === "thread/list") params = { ...params, modelProviders: [this.modelProvider] };
-        if (method === "thread/start" || method === "thread/resume") params = { ...params, modelProvider: this.modelProvider };
-        if (["thread/resume", "thread/turns/list", "turn/start", "turn/steer", "turn/interrupt", "host/thread/live"].includes(method)) {
+        if (method === "thread/start" || method === "thread/resume" || method === "thread/fork") params = { ...params, modelProvider: this.modelProvider };
+        if (["thread/resume", "thread/fork", "thread/revert", "thread/turns/list", "turn/start", "turn/steer", "turn/interrupt", "host/thread/live"].includes(method)) {
           await this.assertThreadProvider(params.threadId);
         }
         const result = message.method === "host/thread/live"
           ? await this.readLiveThread(params.threadId)
           : await this.request(message.method, params);
-        if (["thread/list", "thread/read", "thread/start", "thread/resume"].includes(method)) this.assertResultProvider(result);
+        if (["thread/list", "thread/read", "thread/start", "thread/resume", "thread/fork", "thread/revert"].includes(method)) this.assertResultProvider(result);
         this.recordThreadPathsFromRpc(result);
         this.recordReviewDiffsFromRpc(message.method, params, result);
         return { type: "rpc/result", id, result };

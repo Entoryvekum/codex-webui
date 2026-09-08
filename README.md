@@ -28,6 +28,7 @@ Codex WebUI connects directly to `codex app-server --stdio` and exposes the loca
 
 - Real `codex app-server --stdio` bridge over WebSocket
 - Real model catalog, reasoning effort options, threads, and streaming turns
+- In-place user-message editing and turn-level conversation forks backed by app-server history operations
 - Command, file-change, network, and permission approval surfaces
 - Approval scopes such as **Allow once**, **Allow similar commands**, and session-level approval
 - Tool activity states driven by real item/turn notifications

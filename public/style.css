@@ -2986,6 +2986,103 @@ body {
   background: color-mix(in srgb,var(--app-text) 5%,transparent);
   color: var(--app-text);
 }
+.user-turn {
+  align-items: flex-end;
+  flex-direction: column;
+}
+.message-actions {
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 3px;
+  opacity: 0;
+  transition: opacity .12s ease;
+}
+.user-turn:hover>.message-actions,.user-turn:focus-within>.message-actions,.assistant-response:hover>.message-actions,.assistant-response:focus-within>.message-actions {
+  opacity: 1;
+}
+.message-action-button {
+  width: 26px;
+  height: 24px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 6px;
+  color: var(--app-text-tertiary);
+}
+.message-action-button:hover,.message-action-button:focus-visible {
+  background: var(--app-hover);
+  color: var(--app-text);
+}
+.message-action-button:disabled {
+  opacity: .35;
+  cursor: default;
+}
+.message-action-button .icon-slot,.message-action-button .icon-slot svg {
+  width: 14px;
+  height: 14px;
+}
+.assistant-message-actions {
+  justify-content: flex-start;
+}
+.user-turn.editing>.user-message,.user-turn.editing>.message-actions {
+  display: none;
+}
+.user-message-editor {
+  width: min(77%,640px);
+  display: grid;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 16px;
+  background: color-mix(in srgb,var(--app-text) 7%,transparent);
+}
+.user-message-editor textarea {
+  width: 100%;
+  min-height: 44px;
+  max-height: 260px;
+  resize: none;
+  overflow: auto;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--app-text);
+  font: inherit;
+  font-size: var(--codex-chat-font-size);
+  line-height: calc(var(--codex-chat-font-size) + 8px);
+}
+.user-message-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 7px;
+}
+.user-message-editor-actions button {
+  min-width: 58px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--app-border-default);
+  border-radius: 999px;
+  color: var(--app-text);
+  font-size: 11px;
+}
+.user-message-edit-submit {
+  border-color: var(--app-text)!important;
+  background: var(--app-text);
+  color: var(--app-main)!important;
+}
+.user-message-editor[aria-busy="true"] {
+  opacity: .6;
+}
+@media(hover:none) {
+  .message-actions {
+    opacity: 1;
+  }
+}
+@media(max-width:720px) {
+  .user-message-editor {
+    width: 90%;
+  }
+}
 .composer {
   border: 1px solid var(--app-border-default);
   background: var(--app-input);

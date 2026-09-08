@@ -209,6 +209,29 @@ function renderMath(source, protectedBlocks = []) {
     `<pre><code class="language-${escapeHtml(lang || "text")}">${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`,
   ));
   text = text.replace(/`([^`\n]+)`/g, (_, code) => stash(protectedBlocks, `<code>${escapeHtml(code)}</code>`));
+  // WORKAROUND: math rendering with \[\]
+  text = text.replace(/\\\[([\s\S]+?)\\\]/g, (_, formula) =>
+  stash(
+    protectedBlocks,
+    katex.renderToString(formula.trim(), {
+      displayMode: true,
+      throwOnError: false,
+      strict: "ignore",
+    }),
+  )
+);
+
+text = text.replace(/\\\(([\s\S]+?)\\\)/g, (_, formula) =>
+  stash(
+    protectedBlocks,
+    katex.renderToString(formula.trim(), {
+      displayMode: false,
+      throwOnError: false,
+      strict: "ignore",
+    }),
+  )
+);
+  // END_OF_WORKAROUND
   text = text.replace(/\$\$([\s\S]+?)\$\$/g, (_, formula) => stash(protectedBlocks, katex.renderToString(formula.trim(), { displayMode: true, throwOnError: false, strict: "ignore" })));
   text = text.replace(/(^|[^\\\w])\$([^$\n]+?)\$(?!\d)/g, (whole, prefix, formula) => {
     if (/^\d+(?:\.\d+)?(?:\s|$)/.test(formula.trim())) return whole;

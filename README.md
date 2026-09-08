@@ -78,6 +78,16 @@ http://127.0.0.1:8899
 
 The default bind address is localhost. Use the folder button in the composer or sidebar to select the project Codex should work in.
 
+### Codex profiles
+
+The default URL keeps using the base Codex configuration. To use a named [Codex profile](https://developers.openai.com/codex/config-advanced#profiles), add a `profile` query parameter:
+
+```text
+http://127.0.0.1:8899/?profile=work
+```
+
+For that example, Codex loads `~/.codex/config.toml` and overlays `~/.codex/work.config.toml`. Profile names may contain letters, numbers, hyphens, and underscores. Each profile URL has its own app-server process and browser preferences, so default and named profiles can remain open at the same time without switching each other.
+
 ### LAN password login
 
 To listen on your LAN, start the server without an authentication variable:

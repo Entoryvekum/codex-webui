@@ -1,0 +1,264 @@
+import { relative, resolve } from "node:path";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ServerResponse } from "node:http";
+import { WebSocket } from "ws";
+import { codexAppServerArgs } from "./profile-routing.js";
+import { ReviewDiffStore } from "./review-state.js";
+import { unifiedDiffFromFileChanges } from "./public/codex-surfaces.js";
+import { rpcErrorPayload } from "./public/bridge-errors.js";
+import { resolveSafeRegularFile, isAllowedBrowserRpcMethod } from "./server-security.js";
+import { LiveSessionStore } from "./live-session-service.js";
+import { createAccountIdentityLoader, resolveAccountIdentity, type AccountIdentity } from "./profile-service.js";
+
+type PendingRequest = {
+  resolve: (value: any) => void;
+  reject: (error: Error) => void;
+};
+
+type CodexRuntimeOptions = {
+  defaultCwd: string;
+  defaultSessionsRoot: string;
+  isShuttingDown: () => boolean;
+  onChildExit: () => void;
+};
+
+export class CodexRuntime {
+  readonly clients = new Set<WebSocket>();
+  readonly sseClients = new Set<ServerResponse>();
+  readonly reviewDiffs = new ReviewDiffStore();
+  readonly accountLoader: { get: (refresh?: boolean) => Promise<AccountIdentity>; invalidate: () => void };
+  connected = false;
+
+  private readonly pending = new Map<number, PendingRequest>();
+  private readonly liveSessions = new LiveSessionStore();
+  private readonly threadPaths = new Map<string, string>();
+  private codexSessionsRoot: string;
+  private seq = 1;
+  private codex: ChildProcessWithoutNullStreams | null = null;
+  private stdoutBuffer = "";
+  private restartTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(readonly profile: string | null, private readonly options: CodexRuntimeOptions) {
+    this.codexSessionsRoot = options.defaultSessionsRoot;
+    this.accountLoader = createAccountIdentityLoader(async (refresh) => {
+      const account = await this.request("account/read", { refreshToken: refresh });
+      return resolveAccountIdentity(account);
+    });
+  }
+
+  get hasProcess() {
+    return Boolean(this.codex && this.codex.exitCode === null);
+  }
+
+  start() {
+    if (this.options.isShuttingDown() || this.hasProcess) return;
+    const child = spawn("codex", codexAppServerArgs(this.profile), {
+      cwd: this.options.defaultCwd,
+      env: process.env,
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+    });
+    this.codex = child;
+    this.connected = false;
+    this.stdoutBuffer = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", chunk => {
+      this.stdoutBuffer += chunk;
+      for (;;) {
+        const pos = this.stdoutBuffer.indexOf("\n");
+        if (pos < 0) break;
+        const line = this.stdoutBuffer.slice(0, pos).trim();
+        this.stdoutBuffer = this.stdoutBuffer.slice(pos + 1);
+        if (!line) continue;
+        try { this.handleCodex(JSON.parse(line)); }
+        catch (error) { console.error(`${this.logPrefix()} invalid app-server JSON:`, line, error); }
+      }
+    });
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", data => console.error(`${this.logPrefix()} app-server:`, String(data).trimEnd()));
+    child.on("error", error => console.error(`${this.logPrefix()} failed to start:`, error));
+    child.on("exit", (code, signal) => {
+      this.connected = false;
+      this.accountLoader.invalidate();
+      this.reviewDiffs.clear();
+      this.broadcast({ type: "bridge/status", status: "disconnected", code, signal, profile: this.profile });
+      for (const item of this.pending.values()) item.reject(new Error("Codex app-server exited"));
+      this.pending.clear();
+      if (this.codex === child) this.codex = null;
+      if (this.options.isShuttingDown()) this.options.onChildExit();
+      else this.restartTimer = setTimeout(() => this.start(), 1000);
+    });
+    this.initialize().catch(error => {
+      console.error(`${this.logPrefix()} initialize failed`, error);
+      this.terminate();
+    });
+  }
+
+  terminate(signal: NodeJS.Signals = "SIGTERM") {
+    const child = this.codex;
+    if (!child || child.exitCode !== null) return;
+    if (process.platform !== "win32" && child.pid) {
+      try { process.kill(-child.pid, signal); return; }
+      catch { /* Fall back to terminating the wrapper process. */ }
+    }
+    child.kill(signal);
+  }
+
+  shutdown() {
+    this.connected = false;
+    if (this.restartTimer) clearTimeout(this.restartTimer);
+    this.restartTimer = null;
+    for (const item of this.pending.values()) item.reject(new Error("Codex WebUI is shutting down"));
+    this.pending.clear();
+    for (const client of this.clients) client.terminate();
+    this.clients.clear();
+    for (const client of this.sseClients) client.end();
+    this.sseClients.clear();
+    this.terminate();
+  }
+
+  sendRaw(message: any) {
+    if (this.options.isShuttingDown()) throw new Error("Codex WebUI is shutting down");
+    this.start();
+    this.codex!.stdin.write(JSON.stringify(message) + "\n");
+  }
+
+  request(method: string, params: any = {}) {
+    const id = this.seq++;
+    return new Promise<any>((resolvePromise, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`Codex request timed out: ${method}`));
+      }, 30_000);
+      this.pending.set(id, {
+        resolve: value => { clearTimeout(timer); resolvePromise(value); },
+        reject: error => { clearTimeout(timer); reject(error); },
+      });
+      try { this.sendRaw({ id, method, params }); }
+      catch (error) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+
+  broadcast(data: any) {
+    const text = JSON.stringify(data);
+    for (const client of this.clients) if (client.readyState === WebSocket.OPEN) client.send(text);
+    for (const client of this.sseClients) if (!client.writableEnded) client.write(`data: ${text}\n\n`);
+  }
+
+  async dispatchBrowserMessage(message: any) {
+    const id = message?.id;
+    if (message?.type === "rpc") {
+      try {
+        if (!isAllowedBrowserRpcMethod(message.method)) throw new Error("RPC method is not available to browser clients");
+        const params = message.params || {};
+        const result = message.method === "host/thread/live"
+          ? await this.readLiveThread(params.threadId)
+          : await this.request(message.method, params);
+        this.recordThreadPathsFromRpc(result);
+        this.recordReviewDiffsFromRpc(message.method, params, result);
+        return { type: "rpc/result", id, result };
+      } catch (error) {
+        return rpcErrorPayload(id, error);
+      }
+    }
+    if (message?.type === "codex/response") {
+      if (!Number.isSafeInteger(message.requestId)) throw new Error("Invalid Codex request id");
+      this.sendRaw({ id: message.requestId, result: message.result });
+      return { type: "ack" };
+    }
+    if (message?.type === "codex/error") {
+      if (!Number.isSafeInteger(message.requestId)) throw new Error("Invalid Codex request id");
+      this.sendRaw({ id: message.requestId, error: message.error });
+      return { type: "ack" };
+    }
+    if (message?.type === "ping") return { type: "pong" };
+    throw new Error("Unsupported browser bridge message");
+  }
+
+  async handleClient(client: WebSocket, message: any) {
+    try { client.send(JSON.stringify(await this.dispatchBrowserMessage(message))); }
+    catch (error) { client.send(JSON.stringify(rpcErrorPayload(message?.id, error))); }
+  }
+
+  private logPrefix() {
+    return this.profile ? `[codex-webui:${this.profile}]` : "[codex-webui]";
+  }
+
+  private async initialize() {
+    const result = await this.request("initialize", {
+      clientInfo: { name: "codex-webui", title: "Codex WebUI", version: "0.2.0" },
+      capabilities: { experimentalApi: true },
+    });
+    this.sendRaw({ method: "initialized", params: {} });
+    if (typeof result?.codexHome === "string") this.codexSessionsRoot = resolve(result.codexHome, "sessions");
+    this.connected = true;
+    this.broadcast({ type: "bridge/status", status: "connected", info: result, profile: this.profile });
+  }
+
+  private handleCodex(message: any) {
+    if (message.id !== undefined && ("result" in message || "error" in message)) {
+      const item = this.pending.get(Number(message.id));
+      if (item) {
+        this.pending.delete(Number(message.id));
+        if (message.error) item.reject(new Error(message.error.message || JSON.stringify(message.error)));
+        else item.resolve(message.result);
+        return;
+      }
+    }
+    if (message.id !== undefined && message.method) {
+      this.broadcast({ type: "codex/request", payload: message });
+      return;
+    }
+    if (!message.method) return;
+    if (message.method === "account/updated") this.accountLoader.invalidate();
+    if (message.method === "turn/diff/updated") this.reviewDiffs.record(message.params || {});
+    if (message.method === "item/fileChange/patchUpdated") this.recordFileChangeDiff(message.params || {});
+    if (message.method === "item/completed" && message.params?.item?.type === "fileChange") {
+      this.recordFileChangeDiff({ ...message.params, changes: message.params.item.changes });
+    }
+    this.broadcast({ type: "codex/notification", payload: message });
+  }
+
+  private recordFileChangeDiff({ threadId, turnId, changes }: any) {
+    const diff = unifiedDiffFromFileChanges(Array.isArray(changes) ? changes : []);
+    if (diff) this.reviewDiffs.record({ threadId, turnId, diff });
+  }
+
+  private recordReviewDiffsFromRpc(method: string, params: any, result: any) {
+    if (!["thread/read", "thread/resume", "thread/turns/list"].includes(method)) return;
+    const threadId = result?.thread?.id || params?.threadId;
+    const turns = result?.thread?.turns || result?.data || [];
+    if (typeof threadId !== "string" || !Array.isArray(turns)) return;
+    for (const turn of turns) {
+      const changes = (turn?.items || []).flatMap((item: any) => item?.type === "fileChange" && Array.isArray(item.changes) ? item.changes : []);
+      const diff = unifiedDiffFromFileChanges(changes);
+      if (typeof turn?.id === "string" && diff) this.reviewDiffs.record({ threadId, turnId: turn.id, diff });
+    }
+  }
+
+  private recordThreadPathsFromRpc(result: any) {
+    const threads = [result?.thread, ...(Array.isArray(result?.data) ? result.data : [])].filter(Boolean);
+    for (const thread of threads) {
+      if (typeof thread?.id === "string" && typeof thread?.path === "string") this.threadPaths.set(thread.id, thread.path);
+    }
+  }
+
+  private async readLiveThread(threadId: unknown) {
+    if (typeof threadId !== "string" || !threadId) throw new Error("Invalid thread id");
+    let path = this.threadPaths.get(threadId);
+    if (!path) {
+      const result = await this.request("thread/read", { threadId, includeTurns: false });
+      this.recordThreadPathsFromRpc(result);
+      path = this.threadPaths.get(threadId);
+    }
+    if (!path) return { active: false, turn: null, lastEventAt: null };
+    const child = relative(this.codexSessionsRoot, resolve(path));
+    const safePath = child && !child.startsWith("..") ? resolveSafeRegularFile(this.codexSessionsRoot, child) : null;
+    if (!safePath) throw new Error("Thread rollout is outside the Codex sessions directory");
+    return this.liveSessions.read(safePath);
+  }
+}

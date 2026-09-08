@@ -10,6 +10,7 @@ const box=async selector=>page.locator(selector).first().evaluate(element=>{
   const rect=element.getBoundingClientRect();
   const style=getComputedStyle(element);
   return {
+    x:rect.x,
     width:rect.width,
     height:rect.height,
     paddingLeft:parseFloat(style.paddingLeft),
@@ -28,8 +29,8 @@ const result={
   accountButton:await box('#accountButton'),
   sidebar:await box('#sidebar'),
   newTask:await box('#newTask'),
-  search:await box('#sidebarSearchButton'),
-  productLabel:await box('#productModeButton strong'),
+  search:await box('#sidebarSearchPanel'),
+  productControl:await page.locator('.sidebar-product').count(),
   projectRow:await box('.sidebar-project-row'),
   firstThread:await box('.thread-item'),
   footer:await box('.sidebar-footer-row'),
@@ -50,9 +51,10 @@ const valid=result.title?.includes('What can I help with in')
   &&result.accountAvatar===1
   &&result.sidebar.width===275
   &&result.newTask.height===30
-  &&result.search.width===32
+  &&result.search.width===259
   &&result.search.height===32
-  &&result.productLabel.fontSize===17
+  &&result.search.x-result.sidebar.x===8
+  &&result.productControl===0
   &&result.projectRow.height===30
   &&result.firstThread.height===30
   &&result.footer.height===46

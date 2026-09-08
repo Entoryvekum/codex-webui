@@ -34,4 +34,4 @@ const after=await page.evaluate(()=>{const sidebar=document.querySelector('#side
 await page.screenshot({path:artifact('mobile-device-sidebar.png'),fullPage:false});
 console.log(JSON.stringify({before,after},null,2));
 await browser.close();
-if(!before.coarse||!before.mobileClass||before.sidebarPosition!=='fixed'||before.sidebarX>=0||before.sidebarShadow!=='none'||!after.mobileOpen||after.bodyHidden||Math.abs(after.x)>.5||after.width>948||after.shadow==='none'||!after.topElement)process.exit(1);
+if(!before.coarse||!before.mobileClass||before.sidebarPosition!=='fixed'||before.sidebarX>=0||before.sidebarShadow!=='none'||!after.mobileOpen||after.bodyHidden||Math.abs(after.x)>.5||after.width>948||after.shadow!=='none'||!after.topElement)process.exit(1);

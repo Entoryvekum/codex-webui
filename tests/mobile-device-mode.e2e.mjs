@@ -33,5 +33,19 @@ const after=await page.evaluate(()=>{const sidebar=document.querySelector('#side
 }});
 await page.screenshot({path:artifact('mobile-device-sidebar.png'),fullPage:false});
 console.log(JSON.stringify({before,after},null,2));
-await browser.close();
 if(!before.coarse||!before.mobileClass||before.sidebarPosition!=='fixed'||before.sidebarX>=0||before.sidebarShadow!=='none'||!after.mobileOpen||after.bodyHidden||Math.abs(after.x)>.5||after.width>948||after.shadow!=='none'||!after.topElement)process.exit(1);
+
+const desktopTouchContext=await browser.newContext({viewport:{width:3840,height:2160},isMobile:false,hasTouch:true});
+const desktopTouchPage=await desktopTouchContext.newPage();
+await desktopTouchPage.goto(process.env.CODEX_WEBUI_TEST_URL||'http://127.0.0.1:8899',{waitUntil:'networkidle'});
+const desktopTouch=await desktopTouchPage.evaluate(()=>({
+  touchPoints:navigator.maxTouchPoints,
+  mobileClass:document.documentElement.classList.contains('mobile-device'),
+  sidebarX:document.querySelector('#sidebar').getBoundingClientRect().x,
+  sidebarWidth:document.querySelector('#sidebar').getBoundingClientRect().width,
+  sidebarHidden:document.body.classList.contains('sidebar-hidden'),
+  expanded:document.querySelector('#toggleSidebar').getAttribute('aria-expanded'),
+}));
+console.log(JSON.stringify({desktopTouch},null,2));
+await browser.close();
+if(desktopTouch.touchPoints<1||desktopTouch.mobileClass||Math.abs(desktopTouch.sidebarX)>.5||desktopTouch.sidebarWidth<250||desktopTouch.sidebarHidden||desktopTouch.expanded!=='true')process.exit(1);

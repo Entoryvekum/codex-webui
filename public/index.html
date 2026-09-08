@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<script>if(matchMedia('(pointer:coarse)').matches||navigator.maxTouchPoints>0)document.documentElement.classList.add('mobile-device')</script>
+<script>{const mobile=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)||navigator.userAgentData?.mobile===true||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);if(mobile)document.documentElement.classList.add('mobile-device')}</script>
 <meta name="theme-color" content="#181818">
 <title>Codex WebUI</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">

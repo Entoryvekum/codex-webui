@@ -5,6 +5,7 @@ import { resolve, sep } from "node:path";
 const BROWSER_RPC_METHODS = new Set([
   "model/list",
   "permissionProfile/list",
+  "account/rateLimits/read",
   "account/logout",
   "thread/list",
   "thread/read",

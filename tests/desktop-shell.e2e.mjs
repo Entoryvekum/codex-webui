@@ -41,6 +41,18 @@ const chatgpt=await page.evaluate(()=>({
   usageHidden:document.querySelector('#accountUsage')?.hidden,
   logoutHidden:document.querySelector('#accountLogout')?.hidden,
 }));
+await page.click('#accountUsage');
+await page.waitForFunction(()=>document.querySelector('#settingsDialog').open);
+const usage=await page.evaluate(()=>({
+  route:location.pathname,
+  title:document.querySelector('.settings-page:not([hidden]) h1')?.textContent.trim(),
+  profileHidden:document.querySelector('[data-settings-content="profile"]')?.hidden,
+  usageHidden:document.querySelector('[data-settings-content="usage"]')?.hidden,
+  navActive:document.querySelector('[data-settings-page="usage"]')?.classList.contains('active'),
+}));
+await page.click('#closeSettingsNav');
+await page.waitForFunction(()=>!document.querySelector('#settingsDialog').open&&location.pathname==='/');
+await page.click('#accountButton');
 await page.click('#accountSettings');
 await page.waitForFunction(()=>document.querySelector('#settingsDialog').open);
 const settingsShell=await page.evaluate(()=>({
@@ -188,11 +200,12 @@ await directPage.waitForFunction(()=>!document.querySelector('#settingsDialog').
 directSettings.closedRoute=await directPage.evaluate(()=>location.pathname);
 await directPage.close();
 
-console.log(JSON.stringify({chatgpt,settingsShell,configuration,settingsSearch,settings,permissionMenu,guardian,profile,fullAccessDialog,fullAccess,fullAccessSettingOff,fullAccessSettingOn,apiKey,apiSettings,mobileSettings,mobileSettingsNavigation,directSettings,errors},null,2));
+console.log(JSON.stringify({chatgpt,usage,settingsShell,configuration,settingsSearch,settings,permissionMenu,guardian,profile,fullAccessDialog,fullAccess,fullAccessSettingOff,fullAccessSettingOn,apiKey,apiSettings,mobileSettings,mobileSettingsNavigation,directSettings,errors},null,2));
 await browser.close();
 if(
   errors.length||
   chatgpt.productControl!==0||chatgpt.newChat!=='New chat'||chatgpt.search!=='Search chats'||chatgpt.projects!=='Projects'||chatgpt.footerName!=='Desktop User'||chatgpt.footerMeta!==''||chatgpt.buttonLabel!=='Open profile menu'||chatgpt.profileHidden||chatgpt.usageHidden||chatgpt.logoutHidden||
+  usage.route!=='/settings/usage'||usage.title!=='Usage'||!usage.profileHidden||usage.usageHidden||!usage.navActive||
   settingsShell.groups.join('|')!=='Personal|Integrations|Coding|Archived'||!settingsShell.pages.includes('Configuration')||!settingsShell.pages.includes('Cloud preferences')||!settingsShell.fullPage||settingsShell.back!=='Back to app'||settingsShell.route!=='/settings/general-settings'||settingsShell.modal||Math.abs(settingsShell.navOffset-10)>0.5||configuration.title!=='Configuration'||configuration.route!=='/settings/agent'||!configuration.values.some(value=>value.startsWith('Model'))||settingsSearch.visible.join('|')!=='Browser'||settingsSearch.groups.join('|')!=='Integrations'||!settingsSearch.clearVisible||
   !settings.open||settings.title!=='Settings'||settings.page!=='General'||settings.permission!=='Ask for approval'||!settings.autoReviewHidden||!settings.autoReviewChecked||!settings.fullAccessChecked||
   !permissionMenu.open||permissionMenu.options.join('|')!=='Ask for approval|Approve for me|Full access|team-safe|managed-blocked'||!permissionMenu.blockedDisabled||

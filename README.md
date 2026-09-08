@@ -146,7 +146,7 @@ Codex WebUI can approve command execution and file changes on your machine. Trea
 
 - Do **not** expose port `8899` directly to the public Internet.
 - The default listener is `127.0.0.1`. A non-localhost listener requires first-run password setup, `CODEX_WEBUI_PASSWORD`, or `CODEX_WEBUI_ACCESS_TOKEN` before protected HTTP and WebSocket requests are accepted.
-- Browser RPC uses an explicit allowlist and cannot invoke app-server `fs/*`, `config/*`, or account methods.
+- Browser RPC uses an explicit allowlist and cannot invoke app-server `fs/*`, `config/*`, or arbitrary account methods. Only the read-only account usage query and logout are exposed.
 - Static serving uses an asset allowlist and rejects symbolic links.
 - Filesystem browsing canonicalizes paths and rejects symlinks that escape the user's home directory.
 - Review Undo/Reapply uses server-owned app-server diffs, rejects client-supplied `cwd`/diff data, symbolic-link patches, and sensitive targets such as `.git`, `.env`, and `node_modules`.

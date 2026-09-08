@@ -28,6 +28,7 @@ describe("WebUI i18n", () => {
     expect(translate("Hello {name}", "zh-CN", { name: "Codex" })).toBe("你好，Codex");
     expect(translate("Missing {value}", "zh-CN", { value: 2 })).toBe("Missing 2");
     expect(translate("Hello {name}", "en", { name: "Codex" })).toBe("Hello Codex");
+    expect(translate("{percent}% used", "zh-CN", { percent: 42 })).toBe("已使用 42%");
     expect(translate("3 changed files", "zh-CN")).toBe("3 个文件已更改");
     expect(translate("Worked for 2m 8s", "zh-CN")).toBe("处理耗时 2m 8s");
     expect(translate("Custom (config.toml)", "zh-CN")).toBe("自定义（config.toml）");

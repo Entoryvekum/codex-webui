@@ -29,10 +29,11 @@ export function selectModelState(models, requestedModel) {
   return { model: selected.model, effort, efforts: efforts.length ? efforts : [effort] };
 }
 
-export function filterAppModels(models) {
-  return (Array.isArray(models) ? models : []).filter((model) =>
-    [model?.model, model?.id, model?.displayName].some((value) => /^gpt(?:[-_.\s]|$)/i.test(String(value || ""))),
-  );
+export function filterAppModels(models, { allowAll = false } = {}) {
+  return (Array.isArray(models) ? models : []).filter((model) => {
+    if (allowAll) return Boolean(model && typeof model.model === "string" && model.model.trim());
+    return [model?.model, model?.id, model?.displayName].some((value) => /^gpt(?:[-_.\s]|$)/i.test(String(value || "")));
+  });
 }
 
 export function resolveComposerPlaceholder({

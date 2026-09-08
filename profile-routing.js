@@ -8,10 +8,8 @@ export function normalizeCodexProfile(value) {
   return value;
 }
 
-export function codexAppServerArgs(profile) {
-  return profile
-    ? ["--profile", profile, "app-server", "--stdio"]
-    : ["app-server", "--stdio"];
+export function codexAppServerArgs() {
+  return ["app-server", "--stdio"];
 }
 
 export function withCodexProfile(path, profile, base = "http://localhost") {

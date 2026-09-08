@@ -12,6 +12,7 @@ import { searchWorkspaceFiles } from "./file-search.js";
 import { resolveLocalFile } from "./file-service.js";
 import { resolveLocalImage } from "./image-service.js";
 import { CodexRuntime } from "./codex-runtime.js";
+import { prepareCodexProfileHome } from "./codex-profile-home.js";
 import { normalizeCodexProfile } from "./profile-routing.js";
 import {
   createPasswordSession,
@@ -64,11 +65,14 @@ function codexRuntime(profile: string | null) {
   const key = profile || "";
   let runtime = runtimes.get(key);
   if (!runtime) {
+    const preparedHome = profile ? prepareCodexProfileHome(codexHome, profile) : null;
     runtime = new CodexRuntime(profile, {
       defaultCwd,
+      codexHome: preparedHome?.path || codexHome,
       defaultSessionsRoot: resolve(codexHome, "sessions"),
       isShuttingDown: () => shuttingDown,
       onChildExit: maybeFinishShutdown,
+      cleanup: preparedHome?.cleanup,
     });
     runtimes.set(key, runtime);
   }
@@ -656,3 +660,6 @@ function shutdown() {
 }
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
+process.on("exit", () => {
+  for (const runtime of runtimes.values()) runtime.dispose();
+});

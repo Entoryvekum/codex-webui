@@ -46,6 +46,18 @@ describe("model selection", () => {
     expect(filterAppModels(models).map((model) => model.model || model.id)).toEqual(["gpt-5.6-sol", "gpt-5.5"]);
   });
 
+  test("keeps the complete model catalog for a named Codex profile", () => {
+    const models = [
+      { model: "CCTQ/gpt-6-astra", displayName: "GPT-6 Astra" },
+      { model: "deepseek/deepseek-v4-flash", displayName: "DeepSeek V4 Flash", isDefault: true },
+      { model: "" },
+    ];
+    expect(filterAppModels(models, { allowAll: true }).map((model) => model.model)).toEqual([
+      "CCTQ/gpt-6-astra",
+      "deepseek/deepseek-v4-flash",
+    ]);
+  });
+
   test("selects a model and its advertised default effort", () => {
     const models = [
       { model: "gpt-5.5", defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "medium" }] },

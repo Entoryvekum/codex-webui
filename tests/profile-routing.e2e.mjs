@@ -41,11 +41,15 @@ async function rpc(port, profile) {
 const fakeRoot = mkdtempSync(join(tmpdir(), 'codex-webui-profile-'));
 const fakeCodex = join(fakeRoot, 'codex');
 writeFileSync(fakeCodex, `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
 const readline = require('node:readline');
 const args = process.argv.slice(2);
-const profile = args[0] === '--profile' ? args[1] : 'default';
-const expected = profile === 'default' ? ['app-server', '--stdio'] : ['--profile', profile, 'app-server', '--stdio'];
+const expected = ['app-server', '--stdio'];
 if (JSON.stringify(args) !== JSON.stringify(expected)) process.exit(9);
+const config = fs.readFileSync(path.join(process.env.CODEX_HOME, 'config.toml'), 'utf8');
+const model = config.match(/^model\\s*=\\s*"([^"]+)"/m)?.[1];
+if (!model) process.exit(8);
 const input = readline.createInterface({ input: process.stdin });
 input.on('line', line => {
   const message = JSON.parse(line);
@@ -53,14 +57,15 @@ input.on('line', line => {
   const result = message.method === 'initialize'
     ? { codexHome: process.env.CODEX_HOME }
     : message.method === 'model/list'
-      ? { data: [{ model: 'model-' + profile, isDefault: true }] }
+      ? { data: [{ model, isDefault: true }] }
       : {};
   process.stdout.write(JSON.stringify({ id: message.id, result }) + '\\n');
 });
 `);
 chmodSync(fakeCodex, 0o755);
+writeFileSync(join(fakeRoot, 'config.toml'), 'model = "model-default"\n[shared]\nvalue = "base"\n');
 writeFileSync(join(fakeRoot, 'work.config.toml'), 'model = "model-work"\n');
-writeFileSync(join(fakeRoot, 'deep-review_2.config.toml'), 'model = "model-deep-review_2"\n');
+writeFileSync(join(fakeRoot, 'deep-review_2.config.toml'), 'model = "model-deep-review_2"\n[shared]\nextra = "profile"\n');
 
 const port = await freePort();
 const server = Bun.spawn(['bun', 'server.ts'], {

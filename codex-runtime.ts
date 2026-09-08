@@ -17,9 +17,11 @@ type PendingRequest = {
 
 type CodexRuntimeOptions = {
   defaultCwd: string;
+  codexHome: string;
   defaultSessionsRoot: string;
   isShuttingDown: () => boolean;
   onChildExit: () => void;
+  cleanup?: () => void;
 };
 
 export class CodexRuntime {
@@ -37,6 +39,7 @@ export class CodexRuntime {
   private codex: ChildProcessWithoutNullStreams | null = null;
   private stdoutBuffer = "";
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  private disposed = false;
 
   constructor(readonly profile: string | null, private readonly options: CodexRuntimeOptions) {
     this.codexSessionsRoot = options.defaultSessionsRoot;
@@ -52,9 +55,9 @@ export class CodexRuntime {
 
   start() {
     if (this.options.isShuttingDown() || this.hasProcess) return;
-    const child = spawn("codex", codexAppServerArgs(this.profile), {
+    const child = spawn("codex", codexAppServerArgs(), {
       cwd: this.options.defaultCwd,
-      env: process.env,
+      env: { ...process.env, CODEX_HOME: this.options.codexHome },
       stdio: ["pipe", "pipe", "pipe"],
       detached: process.platform !== "win32",
     });
@@ -85,7 +88,10 @@ export class CodexRuntime {
       for (const item of this.pending.values()) item.reject(new Error("Codex app-server exited"));
       this.pending.clear();
       if (this.codex === child) this.codex = null;
-      if (this.options.isShuttingDown()) this.options.onChildExit();
+      if (this.options.isShuttingDown()) {
+        this.dispose();
+        this.options.onChildExit();
+      }
       else this.restartTimer = setTimeout(() => this.start(), 1000);
     });
     this.initialize().catch(error => {
@@ -114,7 +120,15 @@ export class CodexRuntime {
     this.clients.clear();
     for (const client of this.sseClients) client.end();
     this.sseClients.clear();
+    const hadProcess = this.hasProcess;
     this.terminate();
+    if (!hadProcess) this.dispose();
+  }
+
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.options.cleanup?.();
   }
 
   sendRaw(message: any) {

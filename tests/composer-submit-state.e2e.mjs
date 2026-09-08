@@ -24,6 +24,7 @@ try{
     api.syncTurnSnapshot({id:'composer-turn',status:'inProgress',itemsView:'full',items:[]});
     api.notify('turn/started',{threadId:'other-thread',turn:{id:'other-turn'}});
     window.__composerRpcCalls=[];
+    window.__composerRespondCalls=[];
     window.__composerOriginalFetch=window.fetch;
     window.__composerOriginalTransport=api.state.transport;
     api.state.transport='sse';
@@ -35,13 +36,22 @@ try{
         if(window.__composerConflictMode&&payload.method==='thread/resume')return new Response(JSON.stringify({type:'rpc/error',id:payload.id,error:'thread external-thread already has an active writer',code:'thread_active_writer'}),{status:200,headers:{'content-type':'application/json'}});
         return new Response(JSON.stringify({type:'rpc/result',result:{turnId:payload.params?.expectedTurnId||payload.params?.turnId||'ok'}}),{status:200,headers:{'content-type':'application/json'}});
       }
+      if(url.pathname==='/api/codex/respond'){
+        window.__composerRespondCalls.push(JSON.parse(options.body||'{}'));
+        return new Response(JSON.stringify({type:'ack'}),{status:200,headers:{'content-type':'application/json'}});
+      }
       return window.__composerOriginalFetch(resource,options);
     };
   });
-  const stop=await page.evaluate(()=>({mode:document.querySelector('#sendButton')?.dataset.submitMode,title:document.querySelector('#sendButton')?.title,turnId:document.querySelector('#sendButton')?.dataset.turnId,stopped:document.querySelector('#sendButton')?.classList.contains('stop'),square:Boolean(document.querySelector('#sendButton rect[fill="currentColor"]'))}));
+  const stop=await page.evaluate(()=>{const button=document.querySelector('#sendButton'),svg=button?.querySelector('svg'),buttonBox=button?.getBoundingClientRect(),svgBox=svg?.getBoundingClientRect();return{mode:button?.dataset.submitMode,title:button?.title,turnId:button?.dataset.turnId,stopped:button?.classList.contains('stop'),square:Boolean(button?.querySelector('rect[fill="currentColor"]')),offsetX:svgBox.left+svgBox.width/2-(buttonBox.left+buttonBox.width/2),offsetY:svgBox.top+svgBox.height/2-(buttonBox.top+buttonBox.height/2)}});
   await page.screenshot({path:artifact('composer-submit-stop.png'),fullPage:false});
   await page.locator('#prompt').fill('Change direction while this task is running.');
-  const steer=await page.evaluate(()=>({mode:document.querySelector('#sendButton')?.dataset.submitMode,title:document.querySelector('#sendButton')?.title,stopped:document.querySelector('#sendButton')?.classList.contains('stop'),arrow:Boolean(document.querySelector('#sendButton path[d="M12 19V5"]'))}));
+  const steer=await page.evaluate(()=>{const button=document.querySelector('#sendButton'),svg=button?.querySelector('svg'),buttonBox=button?.getBoundingClientRect(),svgBox=svg?.getBoundingClientRect();return{mode:button?.dataset.submitMode,title:button?.title,stopped:button?.classList.contains('stop'),arrow:Boolean(button?.querySelector('path[d="M12 19V5"]')),offsetX:svgBox.left+svgBox.width/2-(buttonBox.left+buttonBox.width/2),offsetY:svgBox.top+svgBox.height/2-(buttonBox.top+buttonBox.height/2)}});
+  await page.evaluate(()=>globalThis.__codexWebuiDebug.request({id:777,method:'item/commandExecution/requestApproval',params:{threadId:'composer-thread',turnId:'composer-turn',itemId:'approval-item',command:'printf test',cwd:'/tmp',availableDecisions:['accept','decline','acceptForSession']}}));
+  await page.click('.approval-menu-toggle');
+  const approvalMenu=await page.evaluate(()=>{const card=document.querySelector('[data-codex-approval-surface]'),toggle=card.querySelector('.approval-menu-toggle'),menu=card.querySelector('.approval-menu'),scoped=card.querySelector('.approval-scoped'),menuBox=menu.getBoundingClientRect(),toggleBox=toggle.getBoundingClientRect(),point=document.elementFromPoint(menuBox.left+menuBox.width/2,menuBox.top+menuBox.height/2);return{visible:!menu.hidden&&menuBox.width>0&&menuBox.height>0,above:menuBox.bottom<=toggleBox.top,overflow:getComputedStyle(card).overflow,clickable:point===scoped||scoped.contains(point)}});
+  await page.click('.approval-scoped');
+  const approvalResponse=await page.evaluate(()=>window.__composerRespondCalls.at(-1));
   await page.click('#sendButton');
   await page.waitForTimeout(100);
   const afterSteer=await page.evaluate(()=>({input:document.querySelector('#prompt')?.value,mode:document.querySelector('#sendButton')?.dataset.submitMode,call:window.__composerRpcCalls.find(call=>call.method==='turn/steer')}));
@@ -54,9 +64,9 @@ try{
   await page.click('#sendButton');
   await page.waitForFunction(()=>document.querySelector('#toast')?.classList.contains('show'));
   const conflict=await page.evaluate(()=>({input:document.querySelector('#prompt')?.value,toast:document.querySelector('#toast')?.textContent?.trim(),activeId:globalThis.__codexWebuiDebug.state.active?.id,calls:window.__composerRpcCalls.slice(window.__composerConflictCallStart).map(call=>call.method),mode:document.querySelector('#sendButton')?.dataset.submitMode}));
-  const result={stop,steer,afterSteer,interrupt,send,conflict,errors};
+  const result={stop,steer,approvalMenu,approvalResponse,afterSteer,interrupt,send,conflict,errors};
   console.log(JSON.stringify(result,null,2));
-  if(errors.length||stop.mode!=='stop'||stop.title!=='Stop'||stop.turnId!=='composer-turn'||!stop.stopped||!stop.square||steer.mode!=='steer'||steer.title!=='Steer'||steer.stopped||!steer.arrow||afterSteer.input!==''||afterSteer.mode!=='stop'||afterSteer.call?.params?.threadId!=='composer-thread'||afterSteer.call?.params?.expectedTurnId!=='composer-turn'||afterSteer.call?.params?.input?.[0]?.text!=='Change direction while this task is running.'||interrupt.mode!=='stop'||interrupt.call?.params?.threadId!=='composer-thread'||interrupt.call?.params?.turnId!=='composer-turn'||send.mode!=='send'||send.title!=='Send message'||send.stopped||!send.arrow||conflict.input!=='Keep this message when the CLI owns the task.'||conflict.toast!=='This task is currently running in another Codex app or CLI. Close it there, then try again.'||conflict.activeId!=='external-thread'||JSON.stringify(conflict.calls)!==JSON.stringify(['thread/resume'])||conflict.mode!=='steer')process.exitCode=1;
+  if(errors.length||stop.mode!=='stop'||stop.title!=='Stop'||stop.turnId!=='composer-turn'||!stop.stopped||!stop.square||Math.abs(stop.offsetX)>.01||Math.abs(stop.offsetY)>.01||steer.mode!=='steer'||steer.title!=='Steer'||steer.stopped||!steer.arrow||Math.abs(steer.offsetX)>.01||Math.abs(steer.offsetY)>.01||!approvalMenu.visible||!approvalMenu.above||approvalMenu.overflow!=='visible'||!approvalMenu.clickable||approvalResponse?.requestId!==777||approvalResponse?.result?.decision!=='acceptForSession'||afterSteer.input!==''||afterSteer.mode!=='stop'||afterSteer.call?.params?.threadId!=='composer-thread'||afterSteer.call?.params?.expectedTurnId!=='composer-turn'||afterSteer.call?.params?.input?.[0]?.text!=='Change direction while this task is running.'||interrupt.mode!=='stop'||interrupt.call?.params?.threadId!=='composer-thread'||interrupt.call?.params?.turnId!=='composer-turn'||send.mode!=='send'||send.title!=='Send message'||send.stopped||!send.arrow||conflict.input!=='Keep this message when the CLI owns the task.'||conflict.toast!=='This task is currently running in another Codex app or CLI. Close it there, then try again.'||conflict.activeId!=='external-thread'||JSON.stringify(conflict.calls)!==JSON.stringify(['thread/resume'])||conflict.mode!=='steer')process.exitCode=1;
 }finally{
   await browser?.close();
   server.kill();

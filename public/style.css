@@ -3014,7 +3014,7 @@ body {
   margin-bottom: var(--conversation-item-gap);
 }
 .pending-user-turn>.user-message {
-  border: 1px dashed var(--border-strong);
+  border: 2px dashed color-mix(in srgb,var(--app-text) 14%,var(--app-main));
   background: transparent;
   transition: border-color .14s ease,background-color .14s ease;
 }

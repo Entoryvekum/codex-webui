@@ -181,7 +181,7 @@ export class CodexRuntime {
         let params = message.params || {};
         if (method === "thread/list") params = { ...params, modelProviders: [this.modelProvider] };
         if (method === "thread/start" || method === "thread/resume" || method === "thread/fork") params = { ...params, modelProvider: this.modelProvider };
-        if (["thread/resume", "thread/fork", "thread/revert", "thread/name/set", "thread/delete", "thread/turns/list", "turn/start", "turn/steer", "turn/interrupt", "host/thread/live"].includes(method)) {
+        if (["thread/resume", "thread/fork", "thread/revert", "thread/name/set", "thread/delete", "thread/queue/add", "thread/queue/list", "thread/queue/start", "thread/turns/list", "turn/start", "turn/steer", "turn/interrupt", "host/thread/live"].includes(method)) {
           await this.assertThreadProvider(params.threadId);
         }
         if (method === "thread/name/set") {

@@ -2990,6 +2990,23 @@ body {
   align-items: flex-end;
   flex-direction: column;
 }
+.pending-message-list {
+  max-width: 760px;
+  margin: 0 auto;
+}
+.pending-message-list>.user-turn,
+.turn-event-stream>.user-turn {
+  width: 100%;
+  margin-bottom: var(--conversation-item-gap);
+}
+.pending-user-turn>.user-message {
+  border: 1px dashed var(--border-strong);
+  background: transparent;
+  transition: border-color .14s ease,background-color .14s ease;
+}
+.accepted-user-turn>.user-message {
+  border: 1px solid transparent;
+}
 .message-actions {
   min-height: 24px;
   display: flex;

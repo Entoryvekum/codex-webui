@@ -73,6 +73,8 @@ Object.assign(ZH_CN, {
   "Attach files and folders": "附加文件和文件夹",
   "Start dictation": "开始听写",
   "Send message": "发送消息",
+  "Queue message": "排队发送",
+  "Queue message (Ctrl+Enter to send immediately)": "排队发送（Ctrl+Enter 立即插入）",
   "Steer": "插入消息",
   "Stop": "停止",
   "Edit": "编辑",

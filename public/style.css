@@ -2467,6 +2467,16 @@ body:not(.side-panel-open) .changes-panel {
   padding: 8px 10px;
   font: var(--codex-chat-code-font-size)/18px var(--mono);
 }
+.turn-end-note {
+  margin-top: var(--conversation-item-gap);
+  color: var(--danger);
+  font: var(--codex-chat-font-size)/20px var(--ui);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.turn-end-note[hidden] {
+  display: none;
+}
 .worked-for-divider {
   display: flex;
   min-width: 0;

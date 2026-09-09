@@ -51,6 +51,9 @@ await page.evaluate(()=>{
   api.notify('item/completed',{turnId:'usage-reasoning-turn',item:{id:'usage-final',type:'agentMessage',phase:'final_answer',text:'Reasoning tokens are available.'}});
   api.notify('thread/tokenUsage/updated',{threadId:'message-actions-thread',turnId:'usage-reasoning-turn',tokenUsage:{last:{inputTokens:100,outputTokens:48,reasoningOutputTokens:37,totalTokens:148},total:{inputTokens:100,outputTokens:48,reasoningOutputTokens:37,totalTokens:148}}});
   api.notify('turn/completed',{threadId:'message-actions-thread',turn:{id:'usage-reasoning-turn',status:'completed',items:[{id:'usage-final',type:'agentMessage',phase:'final_answer',text:'Reasoning tokens are available.'}]}});
+  api.notify('turn/completed',{threadId:'message-actions-thread',turn:{id:'failed-turn',status:'failed',durationMs:9000,error:{message:'Upstream closed the stream.',codexErrorInfo:{responseStreamDisconnected:{httpStatusCode:502}},additionalDetails:null},items:[]}});
+  api.notify('turn/completed',{threadId:'message-actions-thread',turn:{id:'usage-limit-turn',status:'failed',durationMs:3000,error:{message:'You have reached your usage limit.',codexErrorInfo:'usageLimitExceeded',additionalDetails:null},items:[]}});
+  api.notify('turn/completed',{threadId:'message-actions-thread',turn:{id:'interrupted-turn',status:'interrupted',durationMs:5000,error:null,items:[]}});
 });
 await page.waitForSelector('[data-local-conversation-final-assistant]',{timeout:5000});
 
@@ -116,6 +119,9 @@ const result=await page.evaluate(()=>{
     plainTurnDividerHidden:document.querySelector('[data-turn-id="plain-turn"] [data-worked-for-divider]')?.hidden,
     reasoningTurnDividerHidden:document.querySelector('[data-turn-id="reasoning-turn"] [data-worked-for-divider]')?.hidden,
     usageReasoning:{pending:globalThis.__usageReasoningPending,rows:document.querySelectorAll('[data-turn-id="usage-reasoning-turn"] .reasoning-activity').length,text:document.querySelector('[data-turn-id="usage-reasoning-turn"] .reasoning-activity .activity-name')?.textContent?.trim()},
+    failedTurn:(()=>{const turn=document.querySelector('[data-turn-id="failed-turn"]'),divider=turn?.querySelector('[data-worked-for-divider]'),note=turn?.querySelector('[data-turn-end-note]');return{dividerHidden:divider?.hidden,noteHidden:note?.hidden,note:note?.textContent}})(),
+    usageLimitTurn:(()=>{const turn=document.querySelector('[data-turn-id="usage-limit-turn"]'),divider=turn?.querySelector('[data-worked-for-divider]'),note=turn?.querySelector('[data-turn-end-note]');return{dividerHidden:divider?.hidden,noteHidden:note?.hidden,note:note?.textContent}})(),
+    interruptedTurn:(()=>{const turn=document.querySelector('[data-turn-id="interrupted-turn"]'),divider=turn?.querySelector('[data-worked-for-divider]'),note=turn?.querySelector('[data-turn-end-note]');return{dividerHidden:divider?.hidden,noteHidden:note?.hidden,note:note?.textContent}})(),
     shortWorkDivider:(()=>{const node=document.querySelector('[data-turn-id="short-work-turn"] [data-worked-for-divider]'),label=node?.querySelector('span');return{hidden:node?.hidden,labelHidden:label?.hidden,labelText:label?.textContent}})(),
     citation:(()=>{const link=message?.querySelector('.file-citation');return link?{text:link.textContent,href:link.getAttribute('href'),path:link.dataset.fileReference,lineStart:link.dataset.fileLineStart,lineEnd:link.dataset.fileLineEnd,title:link.title}:null})(),
     externalLink:(()=>{const link=[...message?.querySelectorAll('a')||[]].find(link=>link.href==='https://example.com/guide');return link?{target:link.target,rel:link.rel}:null})(),
@@ -195,6 +201,9 @@ if(result.workedForText!=='Worked for 1m 4s'||!result.dividerAfterFinal)throw ne
 if(result.workedForFlexDirection!=='row'||result.workedForLineCount!==1||JSON.stringify(result.workedForChildren)!==JSON.stringify(['span','div']))throw new Error(`Worked-for unit must render an inline label and rule; got ${result.workedForFlexDirection}/${result.workedForLineCount}/${JSON.stringify(result.workedForChildren)}`);
 if(result.plainTurnDividerHidden||result.reasoningTurnDividerHidden)throw new Error(`Completed turns with final responses must render a completion divider: ${JSON.stringify({plain:result.plainTurnDividerHidden,reasoning:result.reasoningTurnDividerHidden})}`);
 if(result.usageReasoning.pending!=='Thinking'||result.usageReasoning.rows!==1||result.usageReasoning.text!=='Thought for 37 tokens')throw new Error(`Reasoning usage must update the in-progress marker in place: ${JSON.stringify(result.usageReasoning)}`);
+if(result.failedTurn.dividerHidden||result.failedTurn.noteHidden||result.failedTurn.note!=='API request failed · Response stream disconnected (HTTP 502)\nUpstream closed the stream.')throw new Error(`Failed turns must retain the concrete API failure and completion divider: ${JSON.stringify(result.failedTurn)}`);
+if(result.usageLimitTurn.dividerHidden||result.usageLimitTurn.noteHidden||result.usageLimitTurn.note!=='API request failed · Usage limit exceeded\nYou have reached your usage limit.')throw new Error(`Usage-limit failures must remain visible in the conversation: ${JSON.stringify(result.usageLimitTurn)}`);
+if(result.interruptedTurn.dividerHidden||result.interruptedTurn.noteHidden||result.interruptedTurn.note!=='Turn interrupted by user')throw new Error(`Interrupted turns must identify the user interruption and completion divider: ${JSON.stringify(result.interruptedTurn)}`);
 if(result.shortWorkDivider?.hidden||!result.shortWorkDivider?.labelHidden||result.shortWorkDivider?.labelText!=='')throw new Error(`Work completed within 60 seconds must render a plain divider: ${JSON.stringify(result.shortWorkDivider)}`);
 const type=result.markdownTypography;
 if(type.paragraph.marginTop!=='0px'||type.paragraph.marginBottom!=='11px')throw new Error(`Unexpected paragraph rhythm: ${JSON.stringify(type.paragraph)}`);

@@ -89,7 +89,23 @@ await page.evaluate(()=>{
 });
 await page.waitForFunction(()=>{const root=document.querySelector('#conversation');return root.scrollHeight-root.scrollTop-root.clientHeight<2});
 const openedThreadScrollGap=await page.evaluate(()=>{const root=document.querySelector('#conversation');return root.scrollHeight-root.scrollTop-root.clientHeight});
+await page.evaluate(()=>{
+  const api=globalThis.__codexWebuiDebug,root=document.querySelector('#conversation');
+  root.scrollTop=Math.max(0,root.scrollTop-300);
+  root.dispatchEvent(new Event('scroll'));
+  api.notify('item/agentMessage/delta',{turnId:'scroll-turn',itemId:'scroll-message',delta:'Output while the reader is reviewing earlier content.'});
+});
+await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+const pausedAutoScroll=await page.evaluate(()=>{const root=document.querySelector('#conversation');return{following:globalThis.__codexWebuiDebug.state.followConversationOutput,gap:root.scrollHeight-root.scrollTop-root.clientHeight}});
+await page.evaluate(()=>{
+  const api=globalThis.__codexWebuiDebug,root=document.querySelector('#conversation');
+  root.scrollTop=root.scrollHeight;
+  root.dispatchEvent(new Event('scroll'));
+  api.notify('item/agentMessage/delta',{turnId:'scroll-turn',itemId:'scroll-message',delta:' More output after returning to the end.'});
+});
+await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+const resumedAutoScroll=await page.evaluate(()=>{const root=document.querySelector('#conversation');return{following:globalThis.__codexWebuiDebug.state.followConversationOutput,gap:root.scrollHeight-root.scrollTop-root.clientHeight}});
 
-console.log(JSON.stringify({running,completedLabel,syncing,recovered,openedThreadScrollGap,errors},null,2));
+console.log(JSON.stringify({running,completedLabel,syncing,recovered,openedThreadScrollGap,pausedAutoScroll,resumedAutoScroll,errors},null,2));
 await browser.close();
-if(errors.length||running.commandLabel!=='Running command'||running.commandOutput!=='starting tests\n'||running.interactiveCommand!=='echo interactive'||running.fileLabel!=='Editing files'||!running.filePath?.endsWith('runtime.ts')||!running.fileDiff?.includes('+new')||running.fileExpanded!=='true'||completedLabel?.trim()!=='Edited a file'||syncing.output!=='building\nbundled\n'||syncing.expanded!=='true'||!syncing.stopping||syncing.turnId!=='synced-turn'||!syncing.steering||!syncing.liveFile?.includes('host-live.ts')||!syncing.addedLine?.includes('+export const live = true;')||!syncing.deletedLine?.includes('−export const live = false;')||syncing.addedBackground===syncing.deletedBackground||!recovered.stopped||!recovered.reviewPath?.endsWith('host-live.ts')||!recovered.reviewText?.includes('export const live = true;')||!recovered.reviewText?.includes('export const live = false;')||recovered.reviewSource!=='fileChange'||openedThreadScrollGap>=2)process.exit(1);
+if(errors.length||running.commandLabel!=='Running command'||running.commandOutput!=='starting tests\n'||running.interactiveCommand!=='echo interactive'||running.fileLabel!=='Editing files'||!running.filePath?.endsWith('runtime.ts')||!running.fileDiff?.includes('+new')||running.fileExpanded!=='true'||completedLabel?.trim()!=='Edited a file'||syncing.output!=='building\nbundled\n'||syncing.expanded!=='true'||!syncing.stopping||syncing.turnId!=='synced-turn'||!syncing.steering||!syncing.liveFile?.includes('host-live.ts')||!syncing.addedLine?.includes('+export const live = true;')||!syncing.deletedLine?.includes('−export const live = false;')||syncing.addedBackground===syncing.deletedBackground||!recovered.stopped||!recovered.reviewPath?.endsWith('host-live.ts')||!recovered.reviewText?.includes('export const live = true;')||!recovered.reviewText?.includes('export const live = false;')||recovered.reviewSource!=='fileChange'||openedThreadScrollGap>=2||pausedAutoScroll.following||pausedAutoScroll.gap<200||!resumedAutoScroll.following||resumedAutoScroll.gap>=2)process.exit(1);

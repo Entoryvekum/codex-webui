@@ -31,6 +31,21 @@ export function mergeThreadSummaries(current, incoming, mode = "replace") {
   ];
 }
 
+export function resolveConversationFollow({
+  following = true,
+  previousScrollTop = 0,
+  scrollTop = 0,
+  scrollHeight = 0,
+  clientHeight = 0,
+  upwardIntent = false,
+  tolerance = 32,
+} = {}) {
+  const endGap = Math.max(0, scrollHeight - scrollTop - clientHeight);
+  if (upwardIntent || scrollTop < previousScrollTop - 0.5) return false;
+  if (endGap <= Math.max(0, tolerance)) return true;
+  return Boolean(following);
+}
+
 export function createTurnWindow(turns, pageSize = DEFAULT_TURN_PAGE_SIZE, currentStart, loadMore = 0) {
   const total = Array.isArray(turns) ? turns.length : 0;
   const safePage = Math.max(1, pageSize);

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, createTurnWindow, filterAppModels, getComposerAutocomplete, mergeThreadSummaries, resolveComposerPlaceholder, selectModelState } from "../public/ui-core.js";
+import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, createTurnWindow, filterAppModels, getComposerAutocomplete, mergeThreadSummaries, resolveComposerPlaceholder, resolveConversationFollow, selectModelState } from "../public/ui-core.js";
 
 describe("conversation turn window", () => {
   test("uses a small default page for fast first paint", () => {
@@ -46,6 +46,19 @@ describe("thread summary pages", () => {
   test("refreshes the newest page while preserving pages already loaded", () => {
     expect(mergeThreadSummaries(first, [{ id: "new", name: "New" }, { id: "a", name: "A updated" }], "refresh"))
       .toEqual([{ id: "new", name: "New" }, { id: "a", name: "A updated" }, { id: "b", name: "B" }]);
+  });
+});
+
+describe("conversation output following", () => {
+  test("stops following after an upward scroll or wheel gesture", () => {
+    expect(resolveConversationFollow({ following: true, previousScrollTop: 900, scrollTop: 700, scrollHeight: 1600, clientHeight: 600 })).toBe(false);
+    expect(resolveConversationFollow({ following: true, previousScrollTop: 1000, scrollTop: 995, scrollHeight: 1600, clientHeight: 600 })).toBe(false);
+    expect(resolveConversationFollow({ following: true, previousScrollTop: 700, scrollTop: 700, scrollHeight: 1600, clientHeight: 600, upwardIntent: true })).toBe(false);
+  });
+
+  test("stays paused until the end of the conversation is visible", () => {
+    expect(resolveConversationFollow({ following: false, previousScrollTop: 700, scrollTop: 850, scrollHeight: 1600, clientHeight: 600 })).toBe(false);
+    expect(resolveConversationFollow({ following: false, previousScrollTop: 850, scrollTop: 970, scrollHeight: 1600, clientHeight: 600 })).toBe(true);
   });
 });
 

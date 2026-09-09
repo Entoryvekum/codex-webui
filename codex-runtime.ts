@@ -198,6 +198,7 @@ export class CodexRuntime {
         }
         if (["thread/list", "thread/read", "thread/start", "thread/resume", "thread/fork", "thread/revert"].includes(method)) this.assertResultProvider(result);
         this.recordThreadPathsFromRpc(result);
+        if (["thread/read", "thread/resume", "thread/turns/list"].includes(method)) this.restoreTurnCompletions(params, result);
         this.recordReviewDiffsFromRpc(message.method, params, result);
         return { type: "rpc/result", id, result };
       } catch (error) {
@@ -325,9 +326,28 @@ export class CodexRuntime {
       path = this.threadPaths.get(threadId);
     }
     if (!path) return { active: false, turn: null, lastEventAt: null };
-    const child = relative(this.codexSessionsRoot, resolve(path));
-    const safePath = child && !child.startsWith("..") ? resolveSafeRegularFile(this.codexSessionsRoot, child) : null;
+    const safePath = this.safeThreadPath(path);
     if (!safePath) throw new Error("Thread rollout is outside the Codex sessions directory");
-    return this.liveSessions.read(safePath);
+    const { active, turn, lastEventAt } = this.liveSessions.read(safePath);
+    return { active, turn, lastEventAt };
+  }
+
+  private safeThreadPath(path: string) {
+    const child = relative(this.codexSessionsRoot, resolve(path));
+    return child && !child.startsWith("..") ? resolveSafeRegularFile(this.codexSessionsRoot, child) : null;
+  }
+
+  private restoreTurnCompletions(params: any, result: any) {
+    const threadId = result?.thread?.id || params?.threadId;
+    const turns = result?.thread?.turns || result?.data || [];
+    const path = typeof threadId === "string" ? this.threadPaths.get(threadId) : null;
+    if (!path || !Array.isArray(turns)) return;
+    const safePath = this.safeThreadPath(path);
+    if (!safePath) return;
+    const completions = new Map(this.liveSessions.read(safePath).terminalTurns.map((turn: any) => [turn.id, turn]));
+    for (const turn of turns) {
+      const completion = completions.get(turn?.id);
+      if (completion) Object.assign(turn, completion);
+    }
   }
 }

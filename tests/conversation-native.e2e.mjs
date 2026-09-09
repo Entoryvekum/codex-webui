@@ -54,6 +54,7 @@ await page.evaluate(()=>{
   api.notify('turn/completed',{threadId:'message-actions-thread',turn:{id:'failed-turn',status:'failed',durationMs:9000,error:{message:'Upstream closed the stream.',codexErrorInfo:{responseStreamDisconnected:{httpStatusCode:502}},additionalDetails:null},items:[]}});
   api.notify('turn/completed',{threadId:'message-actions-thread',turn:{id:'usage-limit-turn',status:'failed',durationMs:3000,error:{message:'You have reached your usage limit.',codexErrorInfo:'usageLimitExceeded',additionalDetails:null},items:[]}});
   api.notify('turn/completed',{threadId:'message-actions-thread',turn:{id:'interrupted-turn',status:'interrupted',durationMs:5000,error:null,items:[]}});
+  api.syncTurnSnapshot({id:'historical-turn-without-status',itemsView:'full',items:[]},'message-actions-thread');
 });
 await page.waitForSelector('[data-local-conversation-final-assistant]',{timeout:5000});
 
@@ -122,6 +123,7 @@ const result=await page.evaluate(()=>{
     failedTurn:(()=>{const turn=document.querySelector('[data-turn-id="failed-turn"]'),divider=turn?.querySelector('[data-worked-for-divider]'),note=turn?.querySelector('[data-turn-end-note]');return{dividerHidden:divider?.hidden,noteHidden:note?.hidden,note:note?.textContent}})(),
     usageLimitTurn:(()=>{const turn=document.querySelector('[data-turn-id="usage-limit-turn"]'),divider=turn?.querySelector('[data-worked-for-divider]'),note=turn?.querySelector('[data-turn-end-note]');return{dividerHidden:divider?.hidden,noteHidden:note?.hidden,note:note?.textContent}})(),
     interruptedTurn:(()=>{const turn=document.querySelector('[data-turn-id="interrupted-turn"]'),divider=turn?.querySelector('[data-worked-for-divider]'),note=turn?.querySelector('[data-turn-end-note]');return{dividerHidden:divider?.hidden,noteHidden:note?.hidden,note:note?.textContent}})(),
+    historicalDividerHidden:document.querySelector('[data-turn-id="historical-turn-without-status"] [data-worked-for-divider]')?.hidden,
     shortWorkDivider:(()=>{const node=document.querySelector('[data-turn-id="short-work-turn"] [data-worked-for-divider]'),label=node?.querySelector('span');return{hidden:node?.hidden,labelHidden:label?.hidden,labelText:label?.textContent}})(),
     citation:(()=>{const link=message?.querySelector('.file-citation');return link?{text:link.textContent,href:link.getAttribute('href'),path:link.dataset.fileReference,lineStart:link.dataset.fileLineStart,lineEnd:link.dataset.fileLineEnd,title:link.title}:null})(),
     externalLink:(()=>{const link=[...message?.querySelectorAll('a')||[]].find(link=>link.href==='https://example.com/guide');return link?{target:link.target,rel:link.rel}:null})(),
@@ -204,6 +206,7 @@ if(result.usageReasoning.pending!=='Thinking'||result.usageReasoning.rows!==1||r
 if(result.failedTurn.dividerHidden||result.failedTurn.noteHidden||result.failedTurn.note!=='API request failed · Response stream disconnected (HTTP 502)\nUpstream closed the stream.')throw new Error(`Failed turns must retain the concrete API failure and completion divider: ${JSON.stringify(result.failedTurn)}`);
 if(result.usageLimitTurn.dividerHidden||result.usageLimitTurn.noteHidden||result.usageLimitTurn.note!=='API request failed · Usage limit exceeded\nYou have reached your usage limit.')throw new Error(`Usage-limit failures must remain visible in the conversation: ${JSON.stringify(result.usageLimitTurn)}`);
 if(result.interruptedTurn.dividerHidden||result.interruptedTurn.noteHidden||result.interruptedTurn.note!=='Turn interrupted by user')throw new Error(`Interrupted turns must identify the user interruption and completion divider: ${JSON.stringify(result.interruptedTurn)}`);
+if(result.historicalDividerHidden)throw new Error('Historical turns without an explicit status must still render a completion divider');
 if(result.shortWorkDivider?.hidden||!result.shortWorkDivider?.labelHidden||result.shortWorkDivider?.labelText!=='')throw new Error(`Work completed within 60 seconds must render a plain divider: ${JSON.stringify(result.shortWorkDivider)}`);
 const type=result.markdownTypography;
 if(type.paragraph.marginTop!=='0px'||type.paragraph.marginBottom!=='11px')throw new Error(`Unexpected paragraph rhythm: ${JSON.stringify(type.paragraph)}`);

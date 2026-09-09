@@ -65,6 +65,37 @@ function reasoningItem(payload) {
   return { id: payload.id || `host-reasoning-${Date.now()}`, type: "reasoning", summary: [summary], status: "completed" };
 }
 
+function camelCaseKey(key) {
+  return String(key).replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
+}
+
+function camelCaseValue(value) {
+  if (Array.isArray(value)) return value.map(camelCaseValue);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).filter(([key]) => key !== "__proto__").map(([key, item]) => [camelCaseKey(key), camelCaseValue(item)]));
+}
+
+function rolloutError(error) {
+  if (!error) return null;
+  if (typeof error === "string") return { message: error };
+  return {
+    message: String(error.message || "Codex request failed"),
+    ...(error.additional_details ? { additionalDetails: String(error.additional_details) } : {}),
+    ...(error.codex_error_info ? { codexErrorInfo: typeof error.codex_error_info === "string" ? camelCaseKey(error.codex_error_info) : camelCaseValue(error.codex_error_info) } : {}),
+  };
+}
+
+function terminalTurn(payload, status) {
+  return {
+    id: payload.turn_id,
+    status,
+    ...(Number.isFinite(payload.duration_ms) ? { durationMs: payload.duration_ms } : {}),
+    ...(Number.isFinite(payload.started_at) ? { startedAt: payload.started_at } : {}),
+    ...(Number.isFinite(payload.completed_at) ? { completedAt: payload.completed_at } : {}),
+    ...(payload.error ? { error: rolloutError(payload.error) } : {}),
+  };
+}
+
 function newState() {
   return {
     active: false,
@@ -75,6 +106,7 @@ function newState() {
     userSequence: 0,
     patchSequence: 0,
     lastEventAt: null,
+    terminalTurns: new Map(),
   };
 }
 
@@ -125,10 +157,23 @@ export function applyRolloutEvent(state, event) {
   if (!state.turn) return state;
   if (event.type === "event_msg" && payload.type === "task_complete" && payload.turn_id === state.turn.id) {
     state.active = false;
-    state.turn.status = "completed";
+    state.turn.status = payload.error ? "failed" : "completed";
     if (Number.isFinite(payload.completed_at)) state.turn.completedAt = payload.completed_at;
-    for (const item of state.turn.items) if (item.status === "inProgress") item.status = "completed";
+    if (Number.isFinite(payload.duration_ms)) state.turn.durationMs = payload.duration_ms;
+    if (payload.error) state.turn.error = rolloutError(payload.error);
+    for (const item of state.turn.items) if (item.status === "inProgress") item.status = state.turn.status;
     state.activeCommandId = null;
+    state.terminalTurns.set(state.turn.id, terminalTurn(payload, state.turn.status));
+    return state;
+  }
+  if (event.type === "event_msg" && payload.type === "turn_aborted" && payload.turn_id === state.turn.id) {
+    state.active = false;
+    state.turn.status = "interrupted";
+    if (Number.isFinite(payload.completed_at)) state.turn.completedAt = payload.completed_at;
+    if (Number.isFinite(payload.duration_ms)) state.turn.durationMs = payload.duration_ms;
+    for (const item of state.turn.items) if (item.status === "inProgress") item.status = "interrupted";
+    state.activeCommandId = null;
+    state.terminalTurns.set(state.turn.id, terminalTurn(payload, "interrupted"));
     return state;
   }
   if (event.type === "event_msg" && payload.type === "user_message") {
@@ -225,6 +270,7 @@ export class LiveSessionStore {
         active: entry.state.active,
         lastEventAt: entry.state.lastEventAt,
         turn: entry.state.active && entry.state.turn ? structuredClone(entry.state.turn) : null,
+        terminalTurns: [...entry.state.terminalTurns.values()].map(turn => structuredClone(turn)),
       };
     } finally { closeSync(fd); }
   }

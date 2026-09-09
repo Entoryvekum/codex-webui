@@ -65,6 +65,19 @@ describe("Desktop-style live session reader", () => {
     } finally { rmSync(directory, { recursive: true, force: true }); }
   });
 
+  test("retains Codex terminal records for historical turn restoration", () => {
+    const completed = parseRollout(
+      line("event_msg", { type: "task_started", turn_id: "failed-turn", started_at: 10 })
+      + line("event_msg", { type: "task_complete", turn_id: "failed-turn", started_at: 10, completed_at: 13, duration_ms: 3000, error: { message: "Limit reached.", codex_error_info: "usage_limit_exceeded" } })
+      + line("event_msg", { type: "task_started", turn_id: "stopped-turn", started_at: 20 })
+      + line("event_msg", { type: "turn_aborted", turn_id: "stopped-turn", started_at: 20, completed_at: 22, duration_ms: 2000, reason: "interrupted" }),
+    );
+    expect([...completed.terminalTurns.values()]).toEqual([
+      { id: "failed-turn", status: "failed", durationMs: 3000, startedAt: 10, completedAt: 13, error: { message: "Limit reached.", codexErrorInfo: "usageLimitExceeded" } },
+      { id: "stopped-turn", status: "interrupted", durationMs: 2000, startedAt: 20, completedAt: 22 },
+    ]);
+  });
+
   test("appends CLI steering and file edits once during incremental reads", () => {
     const directory = mkdtempSync(join(tmpdir(), "codex-live-session-"));
     const path = join(directory, "rollout.jsonl");

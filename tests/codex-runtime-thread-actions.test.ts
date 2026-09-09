@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { CodexRuntime } from "../codex-runtime.js";
 
 function threadActionRuntime() {
@@ -68,5 +71,28 @@ describe("Codex thread actions", () => {
     internal.handleCodex({ method: "serverRequest/resolved", params: { threadId: "own-thread", requestId: 72 } });
     runtime.replayPendingServerRequests(message => afterResponse.push(message));
     expect(afterResponse).toEqual([]);
+  });
+
+  test("restores terminal turn details already recorded in the Codex rollout", async () => {
+    const sessionsRoot = mkdtempSync(join(tmpdir(), "codex-terminal-history-"));
+    const path = join(sessionsRoot, "rollout.jsonl");
+    const line = (payload: any) => JSON.stringify({ timestamp: "2026-09-09T12:00:00.000Z", type: "event_msg", payload }) + "\n";
+    writeFileSync(path,
+      line({ type: "task_started", turn_id: "failed-turn", started_at: 10 })
+      + line({ type: "task_complete", turn_id: "failed-turn", started_at: 10, completed_at: 13, duration_ms: 3000, error: { message: "Too many attempts.", codex_error_info: { response_too_many_failed_attempts: { http_status_code: 429 } } } })
+      + line({ type: "task_started", turn_id: "stopped-turn", started_at: 20 })
+      + line({ type: "turn_aborted", turn_id: "stopped-turn", started_at: 20, completed_at: 22, duration_ms: 2000, reason: "interrupted" }),
+    );
+    const runtime = new CodexRuntime("work", { defaultCwd: "/tmp", codexHome: "/tmp", defaultSessionsRoot: sessionsRoot, isShuttingDown: () => false, onChildExit: () => {} });
+    const internal = runtime as any;
+    internal.modelProvider = "bifrost";
+    internal.request = async () => ({ thread: { id: "history-thread", modelProvider: "bifrost", path, turns: [{ id: "failed-turn", status: "completed", items: [] }, { id: "stopped-turn", items: [] }] } });
+    try {
+      const response = await runtime.dispatchBrowserMessage({ type: "rpc", id: 80, method: "thread/read", params: { threadId: "history-thread", includeTurns: true } });
+      expect(response.result.thread.turns).toEqual([
+        { id: "failed-turn", status: "failed", items: [], durationMs: 3000, startedAt: 10, completedAt: 13, error: { message: "Too many attempts.", codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } } } },
+        { id: "stopped-turn", items: [], status: "interrupted", durationMs: 2000, startedAt: 20, completedAt: 22 },
+      ]);
+    } finally { rmSync(sessionsRoot, { recursive: true, force: true }); }
   });
 });

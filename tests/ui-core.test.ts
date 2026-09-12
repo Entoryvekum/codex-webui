@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, createTurnWindow, filterAppModels, getComposerAutocomplete, mergeThreadSummaries, resolveComposerPlaceholder, resolveConversationFollow, selectModelState } from "../public/ui-core.js";
+import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, createTurnWindow, filterAppModels, getComposerAutocomplete, mergeThreadSummaries, resolveComposerPlaceholder, resolveConversationFollow, selectModelState, shouldNotifyApproval } from "../public/ui-core.js";
 
 describe("conversation turn window", () => {
   test("uses a small default page for fast first paint", () => {
@@ -59,6 +59,15 @@ describe("conversation output following", () => {
   test("stays paused until the end of the conversation is visible", () => {
     expect(resolveConversationFollow({ following: false, previousScrollTop: 700, scrollTop: 850, scrollHeight: 1600, clientHeight: 600 })).toBe(false);
     expect(resolveConversationFollow({ following: false, previousScrollTop: 850, scrollTop: 970, scrollHeight: 1600, clientHeight: 600 })).toBe(true);
+  });
+});
+
+describe("approval notification", () => {
+  test("sounds only when the conversation is not followed or the page is unfocused", () => {
+    expect(shouldNotifyApproval({ following: true, pageFocused: true })).toBe(false);
+    expect(shouldNotifyApproval({ following: false, pageFocused: true })).toBe(true);
+    expect(shouldNotifyApproval({ following: true, pageFocused: false })).toBe(true);
+    expect(shouldNotifyApproval({ following: false, pageFocused: false })).toBe(true);
   });
 });
 

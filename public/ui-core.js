@@ -46,6 +46,10 @@ export function resolveConversationFollow({
   return Boolean(following);
 }
 
+export function shouldNotifyApproval({ following = true, pageFocused = true } = {}) {
+  return !following || !pageFocused;
+}
+
 export function createTurnWindow(turns, pageSize = DEFAULT_TURN_PAGE_SIZE, currentStart, loadMore = 0) {
   const total = Array.isArray(turns) ? turns.length : 0;
   const safePage = Math.max(1, pageSize);

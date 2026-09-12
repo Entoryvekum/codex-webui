@@ -55,6 +55,18 @@ await page.evaluate(()=>{
   api.notify('turn/completed',{threadId:'message-actions-thread',turn:{id:'usage-limit-turn',status:'failed',durationMs:3000,error:{message:'You have reached your usage limit.',codexErrorInfo:'usageLimitExceeded',additionalDetails:null},items:[]}});
   api.notify('turn/completed',{threadId:'message-actions-thread',turn:{id:'interrupted-turn',status:'interrupted',durationMs:5000,error:null,items:[]}});
   api.syncTurnSnapshot({id:'historical-turn-without-status',itemsView:'full',items:[]},'message-actions-thread');
+  api.notify('item/agentMessage/delta',{turnId:'live-compaction-turn',itemId:'live-handoff',delta:'# Handoff Summary\n\nWork completed before compaction.'});
+  api.notify('item/completed',{turnId:'live-compaction-turn',item:{id:'live-handoff',type:'agentMessage',phase:'final_answer',text:'# Handoff Summary\n\nWork completed before compaction.'}});
+  api.notify('item/completed',{turnId:'live-compaction-turn',item:{id:'live-compaction',type:'contextCompaction'}});
+  api.notify('item/completed',{turnId:'live-compaction-turn',item:{id:'live-reasoning-after',type:'reasoning',status:'completed',summary:['Reasoning after compaction.']}});
+  api.notify('item/completed',{turnId:'live-compaction-turn',item:{id:'live-commentary-after',type:'agentMessage',phase:'commentary',text:'Continuing after compaction.'}});
+  api.notify('item/completed',{turnId:'live-compaction-turn',item:{id:'live-final',type:'agentMessage',phase:'final_answer',text:'Actual final response.'}});
+  api.syncTurnSnapshot({id:'history-compaction-turn',status:'completed',itemsView:'full',items:[
+    {id:'history-handoff',type:'agentMessage',phase:'final_answer',text:'# Handoff Summary\n\nHistorical work before compaction.'},
+    {id:'history-compaction',type:'contextCompaction'},
+    {id:'history-reasoning-after',type:'reasoning',status:'completed',summary:['Historical reasoning after compaction.']},
+    {id:'history-final',type:'agentMessage',phase:'final_answer',text:'Historical final response.'},
+  ]},'message-actions-thread');
 });
 await page.waitForSelector('[data-local-conversation-final-assistant]',{timeout:5000});
 
@@ -83,6 +95,7 @@ const result=await page.evaluate(()=>{
   const singleActivity=activities[0];
   const divider=nativeTurn.querySelector('[data-worked-for-divider]');
   const stream=document.querySelector('.turn-event-stream');
+  const compactionOrder=turnId=>{const turn=document.querySelector(`[data-turn-id="${turnId}"]`),events=[...turn.querySelector('.turn-event-stream').children],finals=[...turn.querySelector('.turn-final-slot').children],describe=node=>node.dataset.localConversationIntermediate!==undefined?`intermediate:${node.querySelector('.message-text')?.textContent.trim()}`:node.matches('[data-local-conversation-commentary]')?`message:${node.querySelector('.message-text')?.textContent.trim()}`:node.querySelector('.reasoning-activity')?'reasoning':`event:${node.className}`;return{events:events.map(describe),finals:finals.map(node=>node.querySelector('.message-text')?.textContent.trim()),intermediateActions:turn.querySelectorAll('[data-local-conversation-intermediate] .message-action-button').length}};
   return {
     hasLegacyAssistantMark:!!document.querySelector('.assistant-mark'),
     hasLegacyAssistantHeader:!!document.querySelector('.assistant-header'),
@@ -128,6 +141,8 @@ const result=await page.evaluate(()=>{
     citation:(()=>{const link=message?.querySelector('.file-citation');return link?{text:link.textContent,href:link.getAttribute('href'),path:link.dataset.fileReference,lineStart:link.dataset.fileLineStart,lineEnd:link.dataset.fileLineEnd,title:link.title}:null})(),
     externalLink:(()=>{const link=[...message?.querySelectorAll('a')||[]].find(link=>link.href==='https://example.com/guide');return link?{target:link.target,rel:link.rel}:null})(),
     protocol:(()=>{const turn=document.querySelector('[data-turn-id="protocol-turn"]'),finals=[...turn.querySelectorAll('[data-local-conversation-final-assistant]')],link=turn.querySelector('[data-file-download]'),text=finals[0]?.textContent?.trim()||'';return{finalCount:finals.length,text,memoryVisible:/MEMORY\.md|oai-mem-citation|codex-file-citation/.test(text),link:link?{text:link.textContent,path:link.dataset.fileDownload,download:link.getAttribute('download'),href:link.getAttribute('href')}:null}})(),
+    liveCompaction:compactionOrder('live-compaction-turn'),
+    historyCompaction:compactionOrder('history-compaction-turn'),
   };
 });
 await page.click('.user-message-actions .message-action-button');
@@ -198,6 +213,8 @@ if(result.commandExpansion?.expanded!=='true'||result.commandExpansion.summary!=
 if(result.citation?.text!=='app.js'||result.citation.href!=='#file-reference'||result.citation.path!=='/tmp/example.ts'||result.citation.lineStart!=='12'||result.citation.lineEnd!=='14'||result.citation.title!=='Open /tmp/example.ts:12-14')throw new Error(`Unexpected file citation: ${JSON.stringify(result.citation)}`);
 if(result.externalLink?.target!=='_blank'||!result.externalLink.rel.includes('noopener')||!result.externalLink.rel.includes('noreferrer'))throw new Error(`External links must retain safe target metadata: ${JSON.stringify(result.externalLink)}`);
 if(result.protocol.finalCount!==1||result.protocol.text.replace(/\s+/g,' ')!=='Artifact ready. 旅行 计划.xlsx'||result.protocol.memoryVisible||result.protocol.link?.text!=='旅行 计划.xlsx'||result.protocol.link?.path!=='/tmp/旅行 计划.xlsx'||result.protocol.link?.download!=='旅行 计划.xlsx'||!result.protocol.link?.href.startsWith('/api/files/download?'))throw new Error(`Codex artifact citations and rollout aliases must render once without internal metadata: ${JSON.stringify(result.protocol)}`);
+if(JSON.stringify(result.liveCompaction.events)!==JSON.stringify(['intermediate:Handoff SummaryWork completed before compaction.','reasoning','message:Continuing after compaction.'])||JSON.stringify(result.liveCompaction.finals)!==JSON.stringify(['Actual final response.'])||result.liveCompaction.intermediateActions!==0)throw new Error(`Live compaction output must retain chronological order: ${JSON.stringify(result.liveCompaction)}`);
+if(JSON.stringify(result.historyCompaction.events)!==JSON.stringify(['intermediate:Handoff SummaryHistorical work before compaction.','reasoning'])||JSON.stringify(result.historyCompaction.finals)!==JSON.stringify(['Historical final response.'])||result.historyCompaction.intermediateActions!==0)throw new Error(`Historical compaction output must retain chronological order: ${JSON.stringify(result.historyCompaction)}`);
 if(result.citationClick?.hash!==''||JSON.stringify(result.citationClick.detail)!==JSON.stringify({path:'/tmp/example.ts',lineStart:12,lineEnd:14}))throw new Error(`File citation must preserve the conversation route and dispatch its reference: ${JSON.stringify(result.citationClick)}`);
 if(result.workedForText!=='Worked for 1m 4s'||!result.dividerAfterFinal)throw new Error(`Completed work must place its duration divider after the final response: ${JSON.stringify({text:result.workedForText,after:result.dividerAfterFinal})}`);
 if(result.workedForFlexDirection!=='row'||result.workedForLineCount!==1||JSON.stringify(result.workedForChildren)!==JSON.stringify(['span','div']))throw new Error(`Worked-for unit must render an inline label and rule; got ${result.workedForFlexDirection}/${result.workedForLineCount}/${JSON.stringify(result.workedForChildren)}`);

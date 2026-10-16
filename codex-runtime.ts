@@ -341,7 +341,7 @@ export class CodexRuntime {
     const threadId = result?.thread?.id || params?.threadId;
     const turns = result?.thread?.turns || result?.data || [];
     const path = typeof threadId === "string" ? this.threadPaths.get(threadId) : null;
-    if (!path || !Array.isArray(turns)) return;
+    if (!path || !Array.isArray(turns) || !turns.length) return;
     const safePath = this.safeThreadPath(path);
     if (!safePath) return;
     const completions = new Map(this.liveSessions.read(safePath).terminalTurns.map((turn: any) => [turn.id, turn]));

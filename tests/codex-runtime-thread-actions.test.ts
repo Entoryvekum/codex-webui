@@ -73,6 +73,26 @@ describe("Codex thread actions", () => {
     expect(afterResponse).toEqual([]);
   });
 
+  test("skips rollout scans for resume and read responses without turns", async () => {
+    const runtime = threadActionRuntime();
+    const internal = runtime as any;
+    const path = "/tmp/sessions/large-rollout.jsonl";
+    let scans = 0;
+    internal.threadPaths.set("own-thread", path);
+    internal.safeThreadPath = () => path;
+    internal.liveSessions.read = () => { scans += 1; return { terminalTurns: [] }; };
+    for (const turns of [undefined, []]) {
+      internal.request = async () => ({ thread: { id: "own-thread", modelProvider: "bifrost", path, ...(turns ? { turns } : {}) } });
+      for (const method of ["thread/resume", "thread/read"]) {
+        const response = await runtime.dispatchBrowserMessage({ type: "rpc", id: 79, method, params: { threadId: "own-thread", ...(method === "thread/resume" ? { excludeTurns: true } : { includeTurns: false }) } });
+        expect(response.type).toBe("rpc/result");
+      }
+    }
+    internal.request = async () => ({ data: [], nextCursor: null });
+    expect(await runtime.dispatchBrowserMessage({ type: "rpc", id: 79, method: "thread/turns/list", params: { threadId: "own-thread" } })).toMatchObject({ type: "rpc/result" });
+    expect(scans).toBe(0);
+  });
+
   test("restores terminal turn details already recorded in the Codex rollout", async () => {
     const sessionsRoot = mkdtempSync(join(tmpdir(), "codex-terminal-history-"));
     const path = join(sessionsRoot, "rollout.jsonl");

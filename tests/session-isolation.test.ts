@@ -16,12 +16,13 @@ if(!build.success)throw new Error(`UI test build failed: ${build.logs.join('\n')
 const source=await build.outputs[0].text();
 const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
 
-async function createTab(transport:string,threadId:string){
+async function createTab(transport:string,threadId:string,handleRpc?:(payload:any)=>any){
   const dom=new JSDOM(html,{url:'http://codex-webui.test/',runScripts:'outside-only'});
   const window=dom.window as any,calls:any[]=[];
   let socket:any,events:any;
-  const rpcResult=(payload:any)=>{
+  const rpcResult=async(payload:any)=>{
     calls.push(payload);
+    if(handleRpc)return handleRpc(payload);
     expect(['turn/start','turn/steer','turn/interrupt','thread/resume','thread/queue/start']).not.toContain(payload.method);
     return {type:'rpc/result',id:payload.id,result:{data:[],nextCursor:null,active:false,thread:{id:payload.params.threadId,turns:[]}}};
   };
@@ -29,7 +30,7 @@ async function createTab(transport:string,threadId:string){
     static CONNECTING=0;static OPEN=1;static CLOSING=2;static CLOSED=3;
     readyState=1;onmessage:any;
     constructor(){if(transport==='sse')throw new Error('Use mocked SSE');socket=this}
-    send(raw:string){const result=rpcResult(JSON.parse(raw));queueMicrotask(()=>this.onmessage({data:JSON.stringify(result)}))}
+    send(raw:string){void rpcResult(JSON.parse(raw)).then(result=>this.onmessage({data:JSON.stringify(result)}))}
     close(){this.readyState=3}
   }
   window.WebSocket=MockWebSocket;
@@ -41,7 +42,7 @@ async function createTab(transport:string,threadId:string){
   window.setTimeout=()=>1;window.clearTimeout=()=>{};
   window.fetch=async(resource:string,options:any={})=>{
     const url=new URL(resource,window.location.href);
-    if(url.pathname==='/api/rpc')return Response.json(rpcResult(JSON.parse(options.body)));
+    if(url.pathname==='/api/rpc')return Response.json(await rpcResult(JSON.parse(options.body)));
     if(url.pathname==='/api/config')return Response.json({home:'/tmp',defaultCwd:'/tmp/shared-project'});
     return Response.json({});
   };
@@ -102,4 +103,101 @@ describe('same-project session isolation',()=>{
       expect(tabs[1].document.querySelector('#threadTitle').textContent).toBe('Renamed session-b');
     }finally{for(const tab of tabs)tab.dom.window.close()}
   },30000);
+});
+
+async function flushUi(){for(let i=0;i<60;i++)await Promise.resolve()}
+
+describe('lightweight resume before sending',()=>{
+  for(const transport of ['ws','sse']){
+    test(`${transport} resumes without history and preserves loaded turns before starting input`,async()=>{
+      let releaseResume!:()=>void;
+      const resumeGate=new Promise<void>(resolve=>{releaseResume=resolve});
+      const tab=await createTab(transport,'resume-thread',async payload=>{
+        if(payload.method==='thread/resume'){
+          await resumeGate;
+          return {type:'rpc/result',id:payload.id,result:{thread:{id:'resume-thread',name:'Resumed title',cwd:'/tmp/shared-project',canAcceptDirectInput:true,turns:[]}}};
+        }
+        expect(payload.method).toBe('turn/start');
+        return {type:'rpc/result',id:payload.id,result:{turn:{id:'new-turn',status:'inProgress',items:[]}}};
+      });
+      try{
+        const {api,document}=tab;
+        api.syncTurnSnapshot({id:'history-turn',status:'completed',items:[{id:'history-message',type:'agentMessage',phase:'final_answer',text:'Previously loaded history.'}]});
+        const history=api.state.active.turns,originalMessage=document.querySelector('.message-text');
+        api.state.active.canAcceptDirectInput=null;
+        document.querySelector('#prompt').value='Continue this conversation.';
+        document.querySelector('#composer').dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));
+        await flushUi();
+        expect(tab.calls.map(call=>call.method)).toEqual(['thread/resume']);
+        expect(tab.calls[0].params).toEqual({threadId:'resume-thread',excludeTurns:true});
+        // A snapshot arriving while resume is pending must also survive the response.
+        api.syncTurnSnapshot({id:'late-history-turn',status:'completed',items:[{id:'late-history-message',type:'agentMessage',phase:'final_answer',text:'History updated during resume.'}]});
+        releaseResume();await flushUi();
+        expect(tab.calls.map(call=>call.method)).toEqual(['thread/resume','turn/start']);
+        expect(tab.calls[1].params.threadId).toBe('resume-thread');
+        expect(tab.calls[1].params.input).toEqual([{type:'text',text:'Continue this conversation.'}]);
+        expect(api.state.active.turns).toBe(history);
+        expect(api.state.active.turns.map((turn:any)=>turn.id)).toEqual(['history-turn','late-history-turn']);
+        expect(api.state.active.name).toBe('Resumed title');expect(api.state.active.canAcceptDirectInput).toBe(true);
+        expect(originalMessage.isConnected).toBe(true);
+        expect(document.querySelector('#conversation').textContent).toContain('History updated during resume.');
+        expect(document.querySelector('#conversation').textContent).toContain('Continue this conversation.');
+      }finally{releaseResume();tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} preserves history and input after resume times out without starting a turn`,async()=>{
+      const tab=await createTab(transport,'resume-timeout-thread',payload=>({type:'rpc/error',id:payload.id,error:'Codex request timed out: thread/resume',code:'codex_error'}));
+      try{
+        const {api,document}=tab;
+        api.syncTurnSnapshot({id:'history-turn',status:'completed',items:[{id:'history-message',type:'agentMessage',phase:'final_answer',text:'Previously loaded history.'}]});
+        const history=api.state.active.turns;
+        document.querySelector('#prompt').value='Keep my unsent message.';
+        document.querySelector('#composer').dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));
+        await flushUi();
+        expect(tab.calls.map(call=>call.method)).toEqual(['thread/resume']);
+        expect(tab.calls[0].params.excludeTurns).toBe(true);
+        expect(api.state.active.turns).toBe(history);
+        expect(document.querySelector('#conversation').textContent).toContain('Previously loaded history.');
+        expect(document.querySelector('#prompt').value).toBe('Keep my unsent message.');
+        expect(document.querySelector('#toast').textContent).toContain('Codex request timed out: thread/resume');
+      }finally{tab.dom.window.close()}
+    },30000);
+
+    for(const mode of ['queue','steer'])test(`${transport} uses lightweight resume for ${mode} recovery`,async()=>{
+      let attempts=0,submission:any;
+      const method=mode==='queue'?'thread/queue/start':'turn/steer';
+      const tab=await createTab(transport,'recovery-thread',payload=>{
+        let result:any={};
+        if(payload.method==='thread/resume')result={thread:{id:'recovery-thread',cwd:'/tmp/shared-project',turns:[],canAcceptDirectInput:true}};
+        else if(payload.method==='thread/queue/add'){
+          submission={id:'submission-1',...payload.params};result={queuedSubmission:submission};
+        }else if(payload.method===method){
+          if(attempts++===0)return {type:'rpc/error',id:payload.id,error:mode==='queue'?'resume the thread before starting a queued message':'thread recovery-thread not found',code:mode==='queue'?'codex_error':'thread_not_found'};
+          result=mode==='queue'?{turn:{id:'next-turn',status:'inProgress',items:[{id:'accepted-user',type:'userMessage',clientId:submission.clientUserMessageId,content:submission.input}]}}:{turnId:'running-turn'};
+        }else if(payload.method==='thread/queue/list')result={data:[],nextCursor:null};
+        else throw new Error(`Unexpected RPC ${payload.method}`);
+        return {type:'rpc/result',id:payload.id,result};
+      });
+      try{
+        const {api,document}=tab;
+        api.syncTurnSnapshot({id:'history-turn',status:'completed',items:[{id:'history-message',type:'agentMessage',phase:'final_answer',text:'Previously loaded history.'}]});
+        api.syncTurnSnapshot({id:'running-turn',status:'inProgress',items:[]});
+        document.querySelector('#prompt').value='Continue through recovery.';
+        if(mode==='queue')document.querySelector('#composer').dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));
+        else document.querySelector('#prompt').dispatchEvent(new tab.dom.window.KeyboardEvent('keydown',{key:'Enter',ctrlKey:true,bubbles:true,cancelable:true}));
+        await flushUi();
+        if(mode==='queue'){
+          expect(tab.calls.map(call=>call.method)).toEqual(['thread/queue/add']);
+          api.notify('turn/completed',{threadId:'recovery-thread',turn:{id:'running-turn',status:'completed',items:[]}});
+          await flushUi();
+        }
+        expect(tab.calls.filter(call=>call.method===method||call.method==='thread/resume').map(call=>call.method)).toEqual([method,'thread/resume',method]);
+        expect(tab.calls.find(call=>call.method==='thread/resume').params).toEqual({threadId:'recovery-thread',excludeTurns:true});
+        expect(attempts).toBe(2);
+        expect(api.state.active.turns.some((turn:any)=>turn.id==='history-turn')).toBe(true);
+        expect(document.querySelector('#conversation').textContent).toContain('Previously loaded history.');
+        expect(document.querySelector('#conversation').textContent).toContain('Continue through recovery.');
+      }finally{tab.dom.window.close()}
+    },30000);
+  }
 });

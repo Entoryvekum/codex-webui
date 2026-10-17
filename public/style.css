@@ -2776,7 +2776,8 @@ body {
   color: var(--app-text);
 }
 .activity-item.command-activity {
-  display: inline-flex;
+  display: flex;
+  width: fit-content;
   max-width: 100%;
   align-items: center;
   gap: 4px;

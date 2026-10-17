@@ -148,7 +148,7 @@ export class CodexRuntime {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`Codex request timed out: ${method}`));
-      }, 60_000);
+      }, method === "thread/read" && params.includeTurns === true ? 90_000 : 60_000);
       this.pending.set(id, {
         resolve: value => { clearTimeout(timer); resolvePromise(value); },
         reject: error => { clearTimeout(timer); reject(error); },

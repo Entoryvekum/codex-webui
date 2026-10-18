@@ -1,4 +1,4 @@
-import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, createTurnWindow, filterAppModels, getComposerAutocomplete, mergeThreadSummaries, resolveComposerPlaceholder, resolveConversationFollow, selectModelState, shouldNotifyApproval } from './ui-core.js';
+import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, filterAppModels, getComposerAutocomplete, mergeThreadSummaries, resolveComposerPlaceholder, resolveConversationFollow, selectModelState, shouldNotifyApproval } from './ui-core.js';
 import { agentMessageText, renderAssistantMarkdown, renderItemImages } from './rendering.js';
 import { codexIcon, hydrateCodexIcons } from './codex-icons.js';
 import { codexInterfaceMark } from './codex-brand.js';
@@ -26,7 +26,7 @@ const profileStorage={
 };
 const PROFILE_DEFAULT_PERMISSION_MODE='codex-profile-default';
 const savedPermissionMode=profileStorage.getItem('codex-webui-permission-mode');
-const state = { ws:null, events:null, transport:'connecting', wsFallbackTimer:null, rpcId:1, pending:new Map(), threads:[], active:null, models:[], selectedModel:'', workspaceContext:null, projectless:false, composerMode:'local', planMode:false, permissionMode:savedPermissionMode||(codexProfile?PROFILE_DEFAULT_PERMISSION_MODE:'default'), permissionProfiles:[], permissionVisibility:{autoReview:true,fullAccess:profileStorage.getItem('codex-webui-permission-full-access')!=='false'}, goalMode:false, backgroundAgentsVisible:false, cloudStartingState:null, placeholderText:null, composerMentions:[], turnWindow:null, tokenUsage:new Map(), reasoningGroups:new Map(), items:new Map(), pendingMessages:new Map(), turns:new Map(), activities:new Map(), activityItems:new Map(), sideTasks:new Map(), dividers:new Map(), changes:new Map(), requestCards:new Map(), motion:new Map(), turnDiffs:new Map(), activeReview:null, account:null, accountUsage:null, connected:false, everConnected:false, recovering:false, followConversationOutput:true, config:{home:'',defaultCwd:'',profile:codexProfile} };
+const state = { ws:null, events:null, transport:'connecting', wsFallbackTimer:null, rpcId:1, pending:new Map(), threads:[], active:null, models:[], selectedModel:'', workspaceContext:null, projectless:false, composerMode:'local', planMode:false, permissionMode:savedPermissionMode||(codexProfile?PROFILE_DEFAULT_PERMISSION_MODE:'default'), permissionProfiles:[], permissionVisibility:{autoReview:true,fullAccess:profileStorage.getItem('codex-webui-permission-full-access')!=='false'}, goalMode:false, backgroundAgentsVisible:false, cloudStartingState:null, placeholderText:null, composerMentions:[], history:null, tokenUsage:new Map(), reasoningGroups:new Map(), items:new Map(), pendingMessages:new Map(), turns:new Map(), activities:new Map(), activityItems:new Map(), sideTasks:new Map(), dividers:new Map(), changes:new Map(), requestCards:new Map(), motion:new Map(), turnDiffs:new Map(), activeReview:null, account:null, accountUsage:null, connected:false, everConnected:false, recovering:false, followConversationOutput:true, config:{home:'',defaultCwd:'',profile:codexProfile} };
 let folderBrowse={path:'~',parent:null,selected:null};
 const reviewPreferences=createReviewPreferences(JSON.parse(profileStorage.getItem('codex-webui-review-preferences')||'{}'));
 let reviewPatchState='undo';
@@ -42,6 +42,7 @@ const accountRequestGate=createLatestRequestGate();
 const accountUsageRequestGate=createLatestRequestGate();
 const workspaceContextRequestGate=createLatestRequestGate();
 const permissionProfileRequestGate=createLatestRequestGate();
+const conversationRequestGate=createLatestRequestGate();
 const autocompleteState={match:null,items:[],selected:0,requestId:0,message:''};
 const ACTIVE_THREAD_STORAGE_KEY='codex-webui-active-thread';
 const SIDEBAR_PROJECT_EXPANSION_KEY='codex-webui-sidebar-project-expansion';
@@ -249,7 +250,7 @@ function setProjectless(){workspaceContextRequestGate.next();state.projectless=t
 function resetReviewState(){state.turnDiffs.clear();state.activeReview=null;reviewPatchState='undo';$('#reviewTab').hidden=true;if(!$('#reviewPanelContent').hidden)setSidePanelView('launcher','New tab');renderChanges()}
 function clearConversationRuntime(){for(const animation of state.motion.values())animation?.destroy?.();queueSyncGeneration++;queueStartInFlight=null;state.items.clear();state.pendingMessages.clear();state.turns.clear();state.activities.clear();state.activityItems.clear();state.reasoningGroups.clear();state.sideTasks.clear();state.dividers.clear();state.motion.clear();renderSideTasks()}
 function rememberActiveThread(id){if(id)profileStorage.setItem(ACTIVE_THREAD_STORAGE_KEY,String(id));else profileStorage.removeItem(ACTIVE_THREAD_STORAGE_KEY)}
-function startNewTask(){resetActiveThreadSync();setActiveTurnId('');rememberActiveThread(null);state.active=null;state.composerMentions=[];state.turnWindow=null;state.followConversationOutput=true;conversationLastScrollTop=0;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();$('#threadTitle').textContent=t('New task');$('#threadPath').textContent=state.projectless?'':$('#projectPath').textContent;$('#prompt').value='';setPlanMode(false);syncProjectControl();renderContextTray();renderContextUsage();resizePrompt();if(!$('#summaryPanel').hidden)syncSummaryPanel();showEmpty();renderThreads();$('#prompt').focus()}
+function startNewTask(){conversationRequestGate.next();resetActiveThreadSync();setActiveTurnId('');rememberActiveThread(null);state.active=null;state.composerMentions=[];state.history=null;state.followConversationOutput=true;conversationLastScrollTop=0;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();$('#threadTitle').textContent=t('New task');$('#threadPath').textContent=state.projectless?'':$('#projectPath').textContent;$('#prompt').value='';setPlanMode(false);syncProjectControl();renderContextTray();renderContextUsage();resizePrompt();if(!$('#summaryPanel').hidden)syncSummaryPanel();showEmpty();renderThreads();$('#prompt').focus()}
 function useSelectedFolder(){if(!folderBrowse.selected)return;setWorkspace(folderBrowse.selected);$('#folderDialog').close();startNewTask()}
 function useProjectless(){setProjectless();$('#folderDialog').close();startNewTask()}
 function titleOf(t){return (t.name||t.preview||'Untitled task').replace(/\s+/g,' ').trim().slice(0,110)}
@@ -309,14 +310,117 @@ function renderThreads(){
   if(ordered.length&&!threadListLoading&&threadListError){const error=document.createElement('div');error.className='thread-list-progress error';error.textContent=threadListError;list.append(error)}
   if(state.connected&&!threadListLoading&&(threadListCursor||threadListError)){const more=document.createElement('button');more.type='button';more.className='thread-load-more';more.textContent=t(threadListError?'Try again':'Load more');more.onclick=()=>void(threadListError&&threadListPages===0?reloadThreadList(threadListQuery):loadMoreThreads());list.append(more)}
 }
+function createConversationHistory(threadId,initialCursor=null){
+  return {threadId,initialCursor,cursor:null,initialized:false,metadataLoaded:false,loading:false,error:''};
+}
+function activateConversation(thread,history){
+  resetActiveThreadSync();setActiveTurnId('');state.active={...thread,turns:[]};state.history=history;
+  rememberActiveThread(thread.id);state.composerMentions=[];state.followConversationOutput=true;conversationLastScrollTop=0;
+  clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();
+  renderContextTray();renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML='';
+}
+function conversationPageParams(threadId,cursor=null){
+  return {threadId,limit:DEFAULT_TURN_PAGE_SIZE,sortDirection:'desc',itemsView:'full',...(cursor?{cursor}:{})};
+}
+function renderConversationHistoryControl(){
+  const root=$('#conversation'),history=state.history;
+  root.querySelector(':scope > .conversation-history-control')?.remove();
+  if(!history||(!history.loading&&!history.error&&history.initialized&&!history.cursor))return;
+  const control=document.createElement('div');control.className='conversation-history-control';control.setAttribute('role','status');
+  if(!history.initialized&&!root.querySelector('.turn'))control.classList.add('initial');
+  if(history.error){const message=document.createElement('span');message.textContent=t(history.initialized?'Could not load earlier messages':'Could not load conversation history');control.append(message)}
+  if(history.loading&&!history.initialized){control.textContent=t('Loading conversation…')}
+  else{
+    const button=document.createElement('button');button.type='button';button.className='load-older';button.disabled=history.loading;
+    button.textContent=t(history.loading?'Loading earlier messages…':history.error?'Try again':'Load earlier messages ({count} turns)',{count:DEFAULT_TURN_PAGE_SIZE});
+    button.onclick=()=>{
+      if(state.history!==history)return;
+      if(!history.metadataLoaded)void openThread(history.threadId);
+      else void loadConversationPage(history,!history.initialized);
+    };
+    control.append(button);
+  }
+  root.prepend(control);
+}
+function insertConversationHistory(page){
+  const root=$('#conversation'),current=state.active.turns||[],currentById=new Map(current.map(turn=>[turn.id,turn]));
+  const pageById=new Map([...page].reverse().map(turn=>[turn.id,turn]));
+  state.active.turns=[...[...pageById.values()].map(turn=>currentById.get(turn.id)||turn),...current.filter(turn=>!pageById.has(turn.id))];
+  const firstNodes=new Map();
+  const untrackedTurn=[...root.children].find(node=>node.matches('.turn')&&!currentById.has(node.dataset.turnId));
+  for(const node of root.children)if(node.dataset.turnId&&!firstNodes.has(node.dataset.turnId))firstNodes.set(node.dataset.turnId,node);
+  const previousChanges=new Map(state.changes),previousReview=state.activeReview,previousTasks=new Map(state.sideTasks);
+  // Use connected nodes for timeline lookups. Only new turns move into place;
+  // existing output, text selections, and approval cards keep their nodes.
+  for(const [index,turn]of state.active.turns.entries()){
+    if(currentById.has(turn.id)||firstNodes.has(turn.id))continue;
+    renderTurn(turn,root);
+    const fragment=document.createDocumentFragment();
+    const nodes=[...root.children].filter(node=>node.dataset.turnId===turn.id);
+    if(nodes.length)firstNodes.set(turn.id,nodes[0]);
+    for(const node of nodes)fragment.append(node);
+    const following=state.active.turns.slice(index+1).map(next=>firstNodes.get(next.id)).find(node=>node?.isConnected);
+    root.insertBefore(fragment,following||(untrackedTurn?.isConnected?untrackedTurn:null)||pendingMessageList(root,false)||approvalCardHost(root,false));
+  }
+  for(const [path,change]of previousChanges)state.changes.set(path,change);
+  if(previousReview)state.activeReview=previousReview;
+  for(const [id,task]of previousTasks)state.sideTasks.set(id,task);
+  renderChanges();renderSideTasks();
+}
+
+function applyConversationPage(history,result,initial){
+  const root=$('#conversation'),top=root.getBoundingClientRect().top;
+  const anchor=initial?null:[...root.children].find(node=>node.matches('.turn')&&node.getBoundingClientRect().bottom>top);
+  const anchorTop=anchor?.getBoundingClientRect().top;
+  insertConversationHistory(result.data||[]);
+  history.cursor=result.nextCursor||null;history.initialized=true;history.error='';renderConversationHistoryControl();
+  if(anchor?.isConnected){root.scrollTop+=anchor.getBoundingClientRect().top-anchorTop;conversationLastScrollTop=root.scrollTop}
+  syncTurnRuntime(state.active.turns.findLast(turn=>turn.status==='inProgress')||state.active.turns.at(-1));
+}
+async function loadConversationPage(history,initial=false){
+  if(state.history!==history||history.loading)return false;
+  if(!initial&&!history.cursor)return false;
+  if(!initial)state.followConversationOutput=false;
+  history.loading=true;history.error='';renderConversationHistoryControl();
+  try{
+    const result=await rpc('thread/turns/list',conversationPageParams(history.threadId,initial?history.initialCursor:history.cursor));
+    if(state.history!==history||state.active?.id!==history.threadId)return false;
+    history.loading=false;applyConversationPage(history,result,initial);
+    if(initial){if(state.followConversationOutput)scrollOpenedThreadToBottom();scheduleActiveThreadSync(0);void syncThreadQueue(history.threadId)}
+    return true;
+  }catch(error){
+    if(state.history===history)history.error=error?.message||t('Could not load conversation history');
+    return false;
+  }finally{
+    if(state.history===history){history.loading=false;renderConversationHistoryControl();if(history.initialized&&!$('#conversation').children.length)showEmpty()}
+  }
+}
 async function openThread(id,fallbackSummary=null){
-  const listedSummary=state.threads.find(x=>x.id===id),summary=listedSummary||fallbackSummary,deferTransition=Boolean(fallbackSummary&&!listedSummary);
-  if(!deferTransition){resetActiveThreadSync();setActiveTurnId('');rememberActiveThread(id);if(summary){state.active=summary;state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();renderContextTray();renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML='<div class="list-state conversation-loading">Loading conversation…</div>'}}
-  try{const result=await rpc('thread/read',{threadId:id,includeTurns:true}),thread={...(summary||{}),...result.thread};resetActiveThreadSync();setActiveTurnId('');state.active=thread;rememberActiveThread(thread.id);state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();renderContextTray();renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML='';if((thread.turns||[]).length){for(const turn of thread.turns)renderTurn(turn);syncTurnRuntime(thread.turns.findLast(turn=>turn.status==='inProgress')||thread.turns.at(-1))}else{$('#conversation').innerHTML='<div class="list-state conversation-loading">No conversation history loaded. Send a message to continue.</div>'}scrollOpenedThreadToBottom();scheduleActiveThreadSync(0);void syncThreadQueue(thread.id);return true}
-  catch(e){if(deferTransition){toast(e?.message||'Could not load side task');return false}if(!summary||state.active?.id!==id)return false;$('#conversation').innerHTML='<div class="list-state conversation-loading">Could not load history. Send a message to start fresh.</div>';return false}}
+  const requestId=conversationRequestGate.next(),listedSummary=state.threads.find(thread=>thread.id===id),summary=listedSummary||fallbackSummary;
+  const deferred=Boolean(fallbackSummary&&!listedSummary),history=createConversationHistory(id);
+  if(!deferred){activateConversation({...summary,id},history);history.loading=true;renderConversationHistoryControl()}
+  try{
+    const result=await rpc('thread/read',{threadId:id,includeTurns:false});
+    if(!conversationRequestGate.isCurrent(requestId))return false;
+    history.metadataLoaded=true;
+    if(deferred){
+      const page=await rpc('thread/turns/list',conversationPageParams(id));
+      if(!conversationRequestGate.isCurrent(requestId))return false;
+      activateConversation({...summary,...result.thread},history);applyConversationPage(history,page,true);renderConversationHistoryControl();
+      if(!$('#conversation').children.length)showEmpty();scrollOpenedThreadToBottom();scheduleActiveThreadSync(0);void syncThreadQueue(id);return true;
+    }
+    state.active={...state.active,...result.thread,turns:state.active.turns};renderHeader();
+    history.loading=false;
+    return await loadConversationPage(history,true);
+  }catch(error){
+    if(!conversationRequestGate.isCurrent(requestId))return false;
+    if(deferred){if(!error?.silentTransportSwitch)toast(error?.message||t('Could not load conversation history'));return false}
+    history.loading=false;history.error=error?.message||t('Could not load conversation history');renderConversationHistoryControl();return false;
+  }
+}
 
 function renderHeader(){const t=state.active;if(!t)return;$('#threadTitle').textContent=titleOf(t);if(t.projectless){state.projectless=true;state.workspaceContext=null;$('#projectName').textContent='Tasks';$('#projectPath').textContent='~';$('#threadPath').textContent=''}else{$('#threadPath').textContent=shortPath(t.cwd);setWorkspace(t.cwd||state.config.home)}syncProjectControl();refreshComposerPlaceholder();$('#threadSource').textContent=t.source||'local'}
-function renderThread(thread,loadMore=0){const root=$('#conversation'),turns=thread.turns||[];state.turnWindow=createTurnWindow(turns,DEFAULT_TURN_PAGE_SIZE,state.turnWindow?.threadId===thread.id?state.turnWindow.start:undefined,loadMore);state.turnWindow.threadId=thread.id;clearConversationRuntime();root.innerHTML='';if(state.turnWindow.hiddenCount){const more=document.createElement('button');more.className='load-older';more.textContent=`Load earlier messages (${state.turnWindow.hiddenCount})`;more.onclick=()=>renderThread(thread,DEFAULT_TURN_PAGE_SIZE);root.append(more)}for(const turn of state.turnWindow.visible)renderTurn(turn,root);syncTurnRuntime(turns.findLast(turn=>turn.status==='inProgress')||turns.at(-1));if(!root.children.length)showEmpty();else if(!loadMore)scrollOpenedThreadToBottom();void syncThreadQueue(thread.id)}
+
 function showEmpty(){const root=$('#conversation'),project=state.projectless?null:(state.workspaceContext?.project||$('#projectName').textContent?.trim());root.innerHTML=`<div class="empty-state" id="emptyState">${codexInterfaceMark('empty-codex-mark')}<h1>${project?`What can I help with in ${escapeHtml(project)}?`:'What can I help?'}</h1></div>`}
 function approvalCardHost(root=$('#conversation'),create=true){let host=root.querySelector(':scope > .approval-card-host');if(!host&&create){host=document.createElement('div');host.className='approval-card-host';root.append(host)}else if(host&&root.lastElementChild!==host)root.append(host);return host}
 function removeEmptyApprovalCardHost(root=$('#conversation')){const host=approvalCardHost(root,false);if(host&&!host.children.length)host.remove()}
@@ -505,10 +609,28 @@ async function forkConversationAt(turnId,button){
   catch(error){if(!error?.silentTransportSwitch)toast(error?.message||t('Could not fork this conversation'),4200);if(button.isConnected){button.disabled=false;button.removeAttribute('aria-busy')}}
 }
 async function submitEditedUserMessage(turn,text){
-  const threadId=state.active?.id,turnId=turn.dataset.turnId;if(!threadId||!turnId||!text||activeTurnId())return;const form=turn.querySelector('.user-message-editor');form?.setAttribute('aria-busy','true');for(const button of form?.querySelectorAll('button')||[])button.disabled=true;const textarea=form?.querySelector('textarea');if(textarea)textarea.disabled=true;
-  try{await rpc('thread/revert',{threadId,beforeTurnId:turnId});if(state.active?.id!==threadId)throw new Error(t('Could not edit this message'));if(!await openThread(threadId))throw new Error(t('Could not edit this message'));const prompt=$('#prompt');prompt.value=text;resizePrompt();await submitPrompt({preventDefault(){}})}
-  catch(error){if(state.active?.id===threadId&&turn.isConnected){form?.removeAttribute('aria-busy');for(const button of form?.querySelectorAll('button')||[])button.disabled=false;if(textarea)textarea.disabled=false}else{const prompt=$('#prompt');prompt.value=text;resizePrompt()}if(!error?.silentTransportSwitch)toast(error?.message||t('Could not edit this message'),4200)}
+  const threadId=state.active?.id,turnId=turn.dataset.turnId,form=turn.querySelector('.user-message-editor');
+  if(!threadId||!turnId||!text||activeTurnId()||form?.getAttribute('aria-busy')==='true')return;
+  const requestId=conversationRequestGate.next();
+  form?.setAttribute('aria-busy','true');for(const button of form?.querySelectorAll('button')||[])button.disabled=true;
+  const textarea=form?.querySelector('textarea');if(textarea)textarea.disabled=true;
+  try{
+    const result=await rpc('thread/revert',{threadId,beforeTurnId:turnId});
+    if(state.active?.id!==threadId||!conversationRequestGate.isCurrent(requestId))return;
+    const history=createConversationHistory(threadId,result.turnsBackwardsCursor);history.metadataLoaded=true;
+    activateConversation({...state.active,...result.thread},history);
+    // Rehydrate retained history independently: a slow or failed page must not
+    // prevent sending the replacement after the durable revert has succeeded.
+    void loadConversationPage(history,true);
+    const prompt=$('#prompt');prompt.value=text;resizePrompt();await submitPrompt({preventDefault(){}});
+  }catch(error){
+    if(state.active?.id!==threadId||!conversationRequestGate.isCurrent(requestId))return;
+    if(turn.isConnected){form?.removeAttribute('aria-busy');for(const button of form?.querySelectorAll('button')||[])button.disabled=false;if(textarea)textarea.disabled=false}
+    else{const prompt=$('#prompt');prompt.value=text;resizePrompt()}
+    if(!error?.silentTransportSwitch)toast(error?.message||t('Could not edit this message'),4200);
+  }
 }
+
 async function listThreadQueue(threadId){const submissions=[];let cursor;do{const result=await rpc('thread/queue/list',{threadId,cursor,limit:100});submissions.push(...(result.data||[]));cursor=result.nextCursor||null}while(cursor);return submissions}
 async function syncThreadQueue(threadId=state.active?.id){if(!threadId||threadId!==state.active?.id)return;const generation=++queueSyncGeneration;try{const submissions=await listThreadQueue(threadId);if(generation!==queueSyncGeneration||threadId!==state.active?.id)return;const seen=new Set,list=pendingMessageList($('#conversation'),submissions.length>0);for(const submission of submissions){const clientUserMessageId=String(submission.clientUserMessageId),record=showPendingMessage({...submission,clientUserMessageId,kind:'queue',queuedSubmissionId:submission.id});seen.add(clientUserMessageId);if(record.status==='pending')list.append(record.element)}for(const[clientId,record]of state.pendingMessages){if(record.kind==='queue'&&record.status==='pending'&&record.queuedSubmissionId&&!seen.has(clientId))removePendingMessage(clientId)}if(!activeTurnId())void startNextQueuedSubmission()}catch{}}
 function nextQueuedMessage(){const list=pendingMessageList($('#conversation'),false);if(!list)return null;for(const element of list.children){const record=state.pendingMessages.get(element.dataset.clientUserMessageId);if(record?.kind==='queue'&&record.status==='pending'&&record.queuedSubmissionId)return record}return null}
@@ -524,13 +646,13 @@ async function refreshThreadList(){if(threadListInFlight||threadListLoading||!st
 function refreshThreadsSoon(){scheduleThreadListRefresh(600)}
 function resetActiveThreadSync(){activeThreadSyncGeneration++;clearTimeout(activeThreadSyncTimer);activeThreadSyncTimer=null;activeThreadSyncSignature=''}
 function scheduleActiveThreadSync(delay=ACTIVE_THREAD_SYNC_IDLE_MS){clearTimeout(activeThreadSyncTimer);if(!state.active)return;activeThreadSyncTimer=setTimeout(syncActiveThread,document.visibilityState==='hidden'?Math.max(delay,6000):delay)}
-async function latestThreadTurn(threadId){try{const live=await rpc('host/thread/live',{threadId});if(live?.active&&live.turn)return live.turn}catch{}try{const result=await rpc('thread/turns/list',{threadId,limit:1,sortDirection:'desc',itemsView:'full'});return result.data?.[0]||null}catch{const result=await rpc('thread/read',{threadId,includeTurns:true});return result.thread?.turns?.at(-1)||null}}
+async function latestThreadTurn(threadId){try{const live=await rpc('host/thread/live',{threadId});if(live?.active&&live.turn)return live.turn}catch{}const result=await rpc('thread/turns/list',{threadId,limit:1,sortDirection:'desc',itemsView:'full'});return result.data?.[0]||null}
 function activeTurnId(){return $('#sendButton')?.dataset.turnId||''}
 function syncComposerSubmitState(){const button=$('#sendButton');if(!button)return;const mode=activeTurnId()?($('#prompt').value.trim()?'queue':'stop'):'send',label=mode==='stop'?'Stop':mode==='queue'?'Queue message':'Send message';button.dataset.submitMode=mode;button.classList.toggle('stop',mode==='stop');button.classList.toggle('queue',mode==='queue');button.innerHTML=codexIcon(mode==='stop'?'square':'arrowUp');button.title=mode==='queue'?t('Queue message (Ctrl+Enter to send immediately)'):t(label);button.setAttribute('aria-label',t(label))}
 function setActiveTurnId(turnId=''){const button=$('#sendButton');if(!button)return;button.dataset.turnId=turnId||'';syncComposerSubmitState();syncMessageActionAvailability()}
 function syncTurnRuntime(turn){const active=turn?.status==='inProgress';if(active)setActiveTurnId(turn.id);else if(activeTurnId()===turn?.id)setActiveTurnId('')}
 function syncTurnSnapshot(turn,threadId=state.active?.id){if(!turn||!threadId||threadId!==state.active?.id)return false;const root=$('#conversation'),turns=state.active.turns||[],index=turns.findIndex(existing=>existing.id===turn.id);if(index<0)turns.push(turn);else turns[index]=turn;state.active.turns=turns;root.querySelectorAll('.conversation-loading').forEach(node=>node.remove());renderTurn(turn,root);syncTurnRuntime(turn);scrollBottom();return true}
-async function syncActiveThread(){if(activeThreadSyncInFlight||!state.active){scheduleActiveThreadSync();return}const generation=activeThreadSyncGeneration,threadId=state.active.id;activeThreadSyncInFlight=true;let nextDelay=ACTIVE_THREAD_SYNC_IDLE_MS;try{const turn=await latestThreadTurn(threadId);if(generation!==activeThreadSyncGeneration||threadId!==state.active?.id)return;if(turn){const signature=JSON.stringify(turn);nextDelay=turn.status==='inProgress'?ACTIVE_THREAD_SYNC_ACTIVE_MS:ACTIVE_THREAD_SYNC_IDLE_MS;if(signature!==activeThreadSyncSignature){activeThreadSyncSignature=signature;syncTurnSnapshot(turn,threadId)}if(turn.status!=='inProgress')void startNextQueuedSubmission()}}catch{}finally{activeThreadSyncInFlight=false;if(generation===activeThreadSyncGeneration&&threadId===state.active?.id)scheduleActiveThreadSync(nextDelay)}}
+async function syncActiveThread(){if(activeThreadSyncInFlight||!state.active||(state.history&&!state.history.initialized)){scheduleActiveThreadSync();return}const generation=activeThreadSyncGeneration,threadId=state.active.id;activeThreadSyncInFlight=true;let nextDelay=ACTIVE_THREAD_SYNC_IDLE_MS;try{const turn=await latestThreadTurn(threadId);if(generation!==activeThreadSyncGeneration||threadId!==state.active?.id)return;if(turn){const signature=JSON.stringify(turn);nextDelay=turn.status==='inProgress'?ACTIVE_THREAD_SYNC_ACTIVE_MS:ACTIVE_THREAD_SYNC_IDLE_MS;if(signature!==activeThreadSyncSignature){activeThreadSyncSignature=signature;syncTurnSnapshot(turn,threadId)}if(turn.status!=='inProgress')void startNextQueuedSubmission()}}catch{}finally{activeThreadSyncInFlight=false;if(generation===activeThreadSyncGeneration&&threadId===state.active?.id)scheduleActiveThreadSync(nextDelay)}}
 function resizePrompt(){const e=$('#prompt');e.style.height='auto';e.style.height=Math.min(190,e.scrollHeight)+'px';syncComposerSubmitState()}
 function handleConversationScroll(){const root=$('#conversation'),scrollTop=root.scrollTop;state.followConversationOutput=resolveConversationFollow({following:state.followConversationOutput,previousScrollTop:conversationLastScrollTop,scrollTop,scrollHeight:root.scrollHeight,clientHeight:root.clientHeight});conversationLastScrollTop=scrollTop}
 function handleConversationWheel(event){if(event.deltaY<0)state.followConversationOutput=resolveConversationFollow({following:state.followConversationOutput,previousScrollTop:conversationLastScrollTop,scrollTop:event.currentTarget.scrollTop,scrollHeight:event.currentTarget.scrollHeight,clientHeight:event.currentTarget.clientHeight,upwardIntent:true})}
@@ -598,6 +720,7 @@ function refreshLocalizedRuntime(){
   syncPermissionControl();syncModelLabel();refreshComposerPlaceholder();renderContextUsage();renderAccountUsage();renderChanges();renderConnectionStatus();
   syncComposerSubmitState();
   renderThreads();
+  renderConversationHistoryControl();
   if(pendingDeleteThread)$('#threadDeleteDescription').textContent=t('This will permanently delete “{title}”.',{title:pendingDeleteThread.title});
   if(!$('#modelMenu').hidden)renderModelMenuMain();
   if($('#settingsDialog').open){const current=document.querySelector('[data-settings-page].active')?.dataset.settingsPage||settingsRoutePage()||'general-settings';setSettingsPage(current,{updateRoute:false});filterSettingsNavigation($('#settingsSearch').value)}
@@ -605,6 +728,6 @@ function refreshLocalizedRuntime(){
 i18n.subscribe(refreshLocalizedRuntime);
 refreshLocalizedRuntime();
 $('#toggleSidePanel').onclick=()=>setSidePanelOpen($('#sidePanel').hidden);$('#toggleBottomPanel').onclick=()=>setBottomPanelOpen($('#bottomPanel').hidden);$('#closeBottomPanel').onclick=()=>setBottomPanelOpen(false);$('#toggleSidebar').onclick=()=>setSidebarOpen(mobileSidebarEnabled()?!$('#sidebar').classList.contains('mobile-open'):document.body.classList.contains('sidebar-hidden'));$('#closeSidePanel').onclick=()=>setSidePanelOpen(false);$('#closeSummaryPanel').onclick=()=>setSummaryPanelOpen(false);document.addEventListener('click',e=>{const target=e.target instanceof Element?e.target:null,image=target?.closest('[data-image-src]');if(image){e.preventDefault();openImageViewer(image.dataset.imageSrc,image.dataset.imageTitle||image.querySelector('img')?.alt||'Image',image.dataset.imagePath||'');return}if(target?.closest('a[data-file-download]'))return;const citation=target?.closest('a[data-file-reference]');if(!citation)return;e.preventDefault();dispatchEvent(new CustomEvent('codex-webui:file-reference',{detail:{path:citation.dataset.fileReference,lineStart:Number(citation.dataset.fileLineStart)||null,lineEnd:Number(citation.dataset.fileLineEnd)||null}}))});document.addEventListener('click',e=>{const path=e.composedPath();if(!path.includes($('#modelPicker')))closeModelMenu();if(!path.includes($('#permissionPicker')))closePermissionMenu();if(!path.includes($('#accountMenu'))&&!path.includes($('#accountButton')))toggleAccountMenu(false);if(!path.includes($('#sidebarHelpMenu'))&&!path.includes($('#sidebarHelpButton')))setSidebarHelpOpen(false)});document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible')return;scheduleThreadListRefresh(0);scheduleActiveThreadSync(0)});addEventListener('keydown',e=>{if(e.target instanceof Element&&e.target.closest('.terminal-host'))return;if(e.key==='Escape'){if($('#imageViewer').open){e.preventDefault();closeImageViewer();return}if($('#folderDialog').open||$('#fullAccessDialog').open)return;if(e.defaultPrevented)return;if(!$('#sidebarHelpMenu').hidden){e.preventDefault();setSidebarHelpOpen(false);return}if($('#settingsDialog').open){e.preventDefault();closeSettings();return}closeModelMenu();closePermissionMenu();toggleAccountMenu(false);if(document.body.classList.contains('side-panel-open'))setSidePanelOpen(false);else if(document.body.classList.contains('summary-panel-open'))setSummaryPanelOpen(false)}if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();startNewTask()}if((e.metaKey||e.ctrlKey)&&e.key==='b'){e.preventDefault();$('#toggleSidebar').click()}if((e.metaKey||e.ctrlKey)&&e.key==='j'){e.preventDefault();$('#toggleBottomPanel').click()}});addEventListener('resize',()=>{syncOverlayPanelMode();syncSidebarLayout();for(const terminalState of Object.values(terminalStates))requestAnimationFrame(()=>fitTerminal(terminalState))});
-globalThis.__codexWebuiDebug={notify:onNotification,request:onServerRequest,state,browserState,navigateBrowser,renderChanges,renderAccount,renderHeader,refreshComposerPlaceholder,setProjectless,openImageViewer,openThread,loadInitial,startNewTask,setSidebarOpen,openSettings,closeSettings,settingsRoutePage,selectedPermission,permissionThreadPolicy,permissionTurnPolicy,setPermissionMode,setPermissionProfiles,setPermissionVisibility,renderPermissionMenu,filterAppModels,renderModels,syncTurnSnapshot,recordTurnReview,scrollOpenedThreadToBottom};
+globalThis.__codexWebuiDebug={notify:onNotification,request:onServerRequest,state,browserState,navigateBrowser,renderChanges,renderAccount,renderHeader,refreshComposerPlaceholder,setProjectless,openImageViewer,openThread,loadInitial,startNewTask,setSidebarOpen,openSettings,closeSettings,settingsRoutePage,selectedPermission,permissionThreadPolicy,permissionTurnPolicy,setPermissionMode,setPermissionProfiles,setPermissionVisibility,renderPermissionMenu,filterAppModels,renderModels,syncTurnSnapshot,syncActiveThread,recordTurnReview,scrollOpenedThreadToBottom};
 async function boot(){const savedProject=profileStorage.getItem('codex-webui-project');syncSidebarLayout();syncPermissionControl();try{state.config=await fetch(profilePath('/api/config')).then(r=>r.json())}catch{}if(savedProject==='~')setProjectless();else setWorkspace(savedProject||state.config.defaultCwd||'.');refreshComposerPlaceholder();const initialSettingsPage=settingsRoutePage();if(initialSettingsPage)showSettings(initialSettingsPage,{updateRoute:false});connect()}
 boot();

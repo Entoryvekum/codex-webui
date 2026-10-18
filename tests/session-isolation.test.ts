@@ -201,3 +201,301 @@ describe('lightweight resume before sending',()=>{
     },30000);
   }
 });
+
+function historyTurn(index:number){
+  return {id:`history-${index}`,status:'completed',items:[
+    {id:`user-${index}`,type:'userMessage',content:[{type:'text',text:`Question ${index}`}]},
+    {id:`answer-${index}`,type:'agentMessage',phase:'final_answer',text:`Answer ${index}`},
+  ]};
+}
+function historyPage(start:number,end:number){return Array.from({length:end-start},(_,i)=>historyTurn(start+i)).reverse()}
+function rpcReply(payload:any,result:any={}){return {type:'rpc/result',id:payload.id,result}}
+function historyRpcResult(payload:any){
+  if(payload.method==='thread/read')return rpcReply(payload,{thread:{id:payload.params.threadId,name:'Paged chat',cwd:'/tmp/shared-project',turns:[],canAcceptDirectInput:true}});
+  return rpcReply(payload,{data:[],nextCursor:null,active:false});
+}
+function sendEditedMessage(tab:any,turnId:string,text:string){
+  const turn=tab.document.querySelector(`.user-turn[data-turn-id="${turnId}"]`);
+  turn.querySelector('[aria-label="Edit"]').click();
+  const form=turn.querySelector('form');form.querySelector('textarea').value=text;
+  form.dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));
+  return {turn,form};
+}
+
+describe('conversation history pagination',()=>{
+  for(const transport of ['ws','sse']){
+    test(`${transport} opens fifty newest turns and prepends pages without replacing live output`,async()=>{
+      let releaseOlder!:(result:any)=>void;
+      const olderGate=new Promise<any>(resolve=>{releaseOlder=resolve});
+      const tab=await createTab(transport,'paged-thread',payload=>{
+        if(payload.method==='thread/turns/list')return payload.params.cursor?olderGate.then(result=>rpcReply(payload,result)):rpcReply(payload,{data:historyPage(70,120),nextCursor:'older-70'});
+        return historyRpcResult(payload);
+      });
+      try{
+        expect(await tab.api.openThread('paged-thread')).toBe(true);await flushUi();
+        expect(tab.calls.find(call=>call.method==='thread/read').params).toEqual({threadId:'paged-thread',includeTurns:false});
+        expect(tab.calls.find(call=>call.method==='thread/turns/list').params).toEqual({threadId:'paged-thread',limit:50,sortDirection:'desc',itemsView:'full'});
+        expect(tab.api.state.active.turns.map((turn:any)=>turn.id)).toEqual(Array.from({length:50},(_,i)=>`history-${70+i}`));
+        expect(tab.document.querySelectorAll('.user-turn')).toHaveLength(50);
+        const original=tab.document.querySelector('[data-turn-id="history-119"].assistant-turn');
+        const root=tab.document.querySelector('#conversation');let scrollTop=180;
+        Object.defineProperty(root,'scrollTop',{configurable:true,get:()=>scrollTop,set:value=>{scrollTop=value}});
+        root.getBoundingClientRect=()=>({top:0});
+        const anchor=tab.document.querySelector('.user-turn[data-turn-id="history-70"]');
+        anchor.getBoundingClientRect=()=>({top:tab.api.state.active.turns[0].id==='history-20'?1020:20,bottom:60});
+        tab.api.state.followConversationOutput=true;
+        const more=tab.document.querySelector('.load-older');more.click();more.click();await flushUi();
+        expect(tab.calls.filter(call=>call.params?.cursor==='older-70')).toHaveLength(1);
+        expect(tab.api.state.followConversationOutput).toBe(false);
+        tab.emit({type:'codex/notification',payload:{method:'turn/started',params:{threadId:'paged-thread',turn:{id:'live-turn',status:'inProgress',items:[]}}}});
+        tab.emit({type:'codex/notification',payload:{method:'item/agentMessage/delta',params:{threadId:'paged-thread',turnId:'live-turn',itemId:'live-output',delta:'Streaming output while loading history.'}}});
+        const live=tab.api.state.items.get('live-output');
+        tab.emit({type:'codex/request',payload:{id:501,method:'item/commandExecution/requestApproval',params:{threadId:'paged-thread',turnId:'live-turn',itemId:'live-command',command:'pwd',availableDecisions:['accept','decline']}}});
+        const approval=tab.document.querySelector('.approval-card');
+        tab.document.querySelector('#prompt').value='Queued while loading.';
+        tab.document.querySelector('#composer').dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));await flushUi();
+        const pending=tab.document.querySelector('.pending-user-turn');
+        // An overlapping cursor anchor must not overwrite newer, already rendered data.
+        releaseOlder({data:[{...historyTurn(70),items:[{id:'answer-70',type:'agentMessage',text:'Stale duplicate'}]},...historyPage(20,70)],nextCursor:null});await flushUi();
+        expect(tab.api.state.active.turns).toHaveLength(101);
+        expect(tab.api.state.active.turns[0].id).toBe('history-20');expect(tab.api.state.active.turns.at(-1).id).toBe('live-turn');
+        expect(tab.document.querySelector('.load-older')).toBeNull();
+        expect(tab.document.querySelectorAll('.user-turn[data-turn-id="history-70"]')).toHaveLength(1);
+        expect(original.isConnected).toBe(true);expect(tab.api.state.items.get('live-output')).toBe(live);
+        expect(live.textContent).toContain('Streaming output while loading history.');
+        expect(approval.isConnected).toBe(true);expect(pending.isConnected).toBe(true);
+        expect(root.lastElementChild.className).toBe('approval-card-host');
+        expect(root.lastElementChild.previousElementSibling.className).toBe('pending-message-list');
+        expect(root.textContent).not.toContain('Stale duplicate');expect(scrollTop).toBe(1180);
+        expect(tab.document.querySelector('#sendButton').dataset.turnId).toBe('live-turn');
+      }finally{releaseOlder?.({data:[]});tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} keeps first-page errors visible and retries instead of showing only the last turn`,async()=>{
+      let attempts=0;
+      const tab=await createTab(transport,'failed-history',payload=>{
+        if(payload.method==='thread/turns/list'){
+          if(attempts++===0)return {type:'rpc/error',id:payload.id,error:'History page timed out'};
+          return rpcReply(payload,{data:historyPage(0,3),nextCursor:null});
+        }
+        return historyRpcResult(payload);
+      });
+      try{
+        expect(await tab.api.openThread('failed-history')).toBe(false);
+        const pageCalls=tab.calls.filter(call=>call.method==='thread/turns/list').length;
+        await tab.api.syncActiveThread();
+        expect(tab.calls.filter(call=>call.method==='thread/turns/list')).toHaveLength(pageCalls);
+        tab.api.syncTurnSnapshot(historyTurn(2));
+        expect(tab.document.querySelector('.conversation-history-control').textContent).toContain('Could not load conversation history');
+        tab.document.querySelector('.load-older').click();await flushUi();
+        expect(tab.api.state.active.turns.map((turn:any)=>turn.id)).toEqual(['history-0','history-1','history-2']);
+        expect(tab.document.querySelector('.conversation-history-control')).toBeNull();
+        expect(tab.calls.filter(call=>call.method==='thread/read')).toHaveLength(1);
+        expect(tab.calls.some(call=>call.params?.includeTurns===true)).toBe(false);
+      }finally{tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} retries older pages with the same cursor and preserves loaded history on error`,async()=>{
+      let attempts=0;
+      const tab=await createTab(transport,'older-failure',payload=>{
+        if(payload.method==='thread/turns/list'){
+          if(!payload.params.cursor)return rpcReply(payload,{data:historyPage(50,100),nextCursor:'older-50'});
+          if(attempts++===0)return {type:'rpc/error',id:payload.id,error:'Failed to fetch older page'};
+          return rpcReply(payload,{data:historyPage(0,50),nextCursor:null});
+        }
+        return historyRpcResult(payload);
+      });
+      try{
+        await tab.api.openThread('older-failure');const original=tab.document.querySelector('.user-turn');
+        tab.document.querySelector('.load-older').click();await flushUi();
+        expect(original.isConnected).toBe(true);expect(tab.api.state.active.turns).toHaveLength(50);
+        expect(tab.document.querySelector('.conversation-history-control').textContent).toContain('Could not load earlier messages');
+        tab.document.querySelector('.load-older').click();await flushUi();
+        expect(tab.api.state.active.turns).toHaveLength(100);expect(original.isConnected).toBe(true);
+        expect(tab.calls.filter(call=>call.params?.cursor==='older-50')).toHaveLength(2);
+      }finally{tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} ignores stale initial pages after switching or starting a new chat`,async()=>{
+      let releaseOld!:(result:any)=>void;
+      const oldGate=new Promise<any>(resolve=>{releaseOld=resolve});
+      const tab=await createTab(transport,'old-thread',payload=>{
+        if(payload.method==='thread/turns/list')return payload.params.threadId==='old-thread'?oldGate.then(result=>rpcReply(payload,result)):rpcReply(payload,{data:historyPage(100,102),nextCursor:null});
+        return historyRpcResult(payload);
+      });
+      try{
+        const oldOpen=tab.api.openThread('old-thread');await flushUi();
+        await tab.api.openThread('new-thread');
+        releaseOld({data:historyPage(0,2),nextCursor:'old-cursor'});await oldOpen;await flushUi();
+        expect(tab.api.state.active.id).toBe('new-thread');expect(tab.api.state.active.turns.map((turn:any)=>turn.id)).toEqual(['history-100','history-101']);
+        expect(tab.document.querySelector('#conversation').textContent).not.toContain('Question 0');
+        // The same guard must apply while metadata is still pending.
+        const reopening=tab.api.openThread('old-thread');tab.api.startNewTask();await reopening;await flushUi();
+        expect(tab.api.state.active).toBeNull();expect(tab.document.querySelector('#emptyState')).not.toBeNull();
+      }finally{releaseOld?.({data:[]});tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} restores the remembered conversation through metadata and a fifty-turn page at startup`,async()=>{
+      const tab=await createTab(transport,'startup-thread',payload=>{
+        if(payload.method==='thread/list')return rpcReply(payload,{data:[{id:'startup-thread',name:'Startup chat',cwd:'/tmp/shared-project'}],nextCursor:null});
+        if(payload.method==='thread/turns/list')return rpcReply(payload,{data:historyPage(70,120),nextCursor:'startup-older'});
+        return historyRpcResult(payload);
+      });
+      try{
+        tab.api.startNewTask();tab.dom.window.localStorage.setItem('codex-webui-active-thread','startup-thread');
+        await tab.api.loadInitial();await flushUi();
+        expect(tab.api.state.active.id).toBe('startup-thread');expect(tab.api.state.active.turns).toHaveLength(50);
+        expect(tab.calls.filter(call=>call.method==='thread/read').map(call=>call.params.includeTurns)).toEqual([false]);
+        expect(tab.calls.find(call=>call.method==='thread/turns/list').params.limit).toBe(50);
+      }finally{tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} sends an edited message before retained history finishes and preserves new output`,async()=>{
+      let releasePage!:(result:any)=>void;
+      const pageGate=new Promise<any>(resolve=>{releasePage=resolve});
+      const tab=await createTab(transport,'edit-thread',payload=>{
+        if(payload.method==='thread/revert')return rpcReply(payload,{thread:{id:'edit-thread',cwd:'/tmp/shared-project',turns:[],canAcceptDirectInput:true},turnsBackwardsCursor:'retained-prefix'});
+        if(payload.method==='thread/turns/list')return pageGate.then(result=>rpcReply(payload,result));
+        return historyRpcResult(payload);
+      });
+      try{
+        for(let i=0;i<55;i++)tab.api.syncTurnSnapshot(historyTurn(i));
+        sendEditedMessage(tab,'history-53','Replacement question.');await flushUi();
+        expect(tab.calls.find(call=>call.method==='thread/revert').params).toEqual({threadId:'edit-thread',beforeTurnId:'history-53'});
+        expect(tab.calls.find(call=>call.method==='thread/turns/list').params).toEqual({threadId:'edit-thread',cursor:'retained-prefix',limit:50,sortDirection:'desc',itemsView:'full'});
+        expect(tab.calls.find(call=>call.method==='turn/start').params.input).toEqual([{type:'text',text:'Replacement question.'}]);
+        expect(tab.document.querySelector('#conversation').textContent).not.toContain('Question 53');
+        tab.api.syncTurnSnapshot({id:'replacement-turn',status:'inProgress',items:[{id:'replacement-user',type:'userMessage',content:[{type:'text',text:'Replacement question.'}]},{id:'replacement-answer',type:'agentMessage',phase:'commentary',text:'New output before history loads.'}]});
+        const live=tab.api.state.items.get('replacement-answer');
+        releasePage({data:historyPage(3,53),nextCursor:'retained-older'});await flushUi();
+        expect(tab.api.state.active.turns).toHaveLength(51);expect(tab.api.state.active.turns.at(-1).id).toBe('replacement-turn');
+        expect(live.isConnected).toBe(true);expect(tab.api.state.items.get('replacement-answer')).toBe(live);
+        expect(tab.document.querySelector('#conversation').textContent).not.toContain('Answer 54');
+        expect(tab.document.querySelector('#sendButton').dataset.turnId).toBe('replacement-turn');
+        expect(tab.calls.some(call=>call.method==='thread/read'||call.params?.includeTurns===true)).toBe(false);
+      }finally{releasePage?.({data:[]});tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} still sends replacement input when retained history fails and retries that page independently`,async()=>{
+      let attempts=0;
+      const tab=await createTab(transport,'edit-page-failure',payload=>{
+        if(payload.method==='thread/revert')return rpcReply(payload,{thread:{id:'edit-page-failure',cwd:'/tmp/shared-project',canAcceptDirectInput:true,turns:[]},turnsBackwardsCursor:'edit-prefix'});
+        if(payload.method==='thread/turns/list'){
+          if(attempts++===0)return {type:'rpc/error',id:payload.id,error:'History page timed out'};
+          return rpcReply(payload,{data:[historyTurn(0)],nextCursor:null});
+        }
+        return historyRpcResult(payload);
+      });
+      try{
+        tab.api.syncTurnSnapshot(historyTurn(0));tab.api.syncTurnSnapshot(historyTurn(1));
+        sendEditedMessage(tab,'history-1','Do not lose this edit.');await flushUi();
+        expect(tab.calls.filter(call=>call.method==='turn/start')).toHaveLength(1);
+        expect(tab.calls.find(call=>call.method==='turn/start').params.input[0].text).toBe('Do not lose this edit.');
+        expect(tab.document.querySelector('.conversation-history-control').textContent).toContain('Could not load conversation history');
+        tab.document.querySelector('.load-older').click();await flushUi();
+        expect(tab.calls.filter(call=>call.method==='thread/turns/list').map(call=>call.params.cursor)).toEqual(['edit-prefix','edit-prefix']);
+        expect(tab.calls.filter(call=>call.method==='turn/start')).toHaveLength(1);
+        expect(tab.document.querySelector('#conversation').textContent).toContain('Do not lose this edit.');
+      }finally{tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} preserves edited text and old history when revert or replacement submission fails`,async()=>{
+      let failRevert=true;
+      const tab=await createTab(transport,'edit-send-failure',payload=>{
+        if(payload.method==='thread/revert')return failRevert?{type:'rpc/error',id:payload.id,error:'Revert failed'}:rpcReply(payload,{thread:{id:'edit-send-failure',cwd:'/tmp/shared-project',canAcceptDirectInput:true,turns:[]}});
+        if(payload.method==='turn/start')return {type:'rpc/error',id:payload.id,error:'Could not send replacement'};
+        return historyRpcResult(payload);
+      });
+      try{
+        tab.api.syncTurnSnapshot(historyTurn(0));tab.api.syncTurnSnapshot(historyTurn(1));
+        const {form}=sendEditedMessage(tab,'history-1','Keep my edited draft.');await flushUi();
+        expect(form.querySelector('textarea').value).toBe('Keep my edited draft.');expect(form.querySelector('textarea').disabled).toBe(false);
+        expect(tab.document.querySelector('#conversation').textContent).toContain('Answer 1');
+        expect(tab.calls.some(call=>call.method==='turn/start'||call.method==='thread/turns/list')).toBe(false);
+        failRevert=false;form.dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));await flushUi();
+        expect(tab.document.querySelector('#prompt').value).toBe('Keep my edited draft.');
+        expect(tab.document.querySelector('#toast').textContent).toContain('Could not send replacement');
+      }finally{tab.dom.window.close()}
+    },30000);
+  }
+});
+
+describe('history and editing request races',()=>{
+  for(const transport of ['ws','sse']){
+    test(`${transport} keeps live nodes and chronological order when the first page includes a newer turn`,async()=>{
+      let releasePage!:(result:any)=>void;
+      const gate=new Promise<any>(resolve=>{releasePage=resolve});
+      const tab=await createTab(transport,'initial-race',payload=>payload.method==='thread/turns/list'?gate.then(result=>rpcReply(payload,result)):historyRpcResult(payload));
+      try{
+        const opening=tab.api.openThread('initial-race');await flushUi();
+        tab.api.syncTurnSnapshot(historyTurn(1));
+        const liveNode=tab.api.state.items.get('answer-1');
+        liveNode.querySelector('.message-text').textContent='Live content must survive.';
+        releasePage({data:historyPage(0,3),nextCursor:null});await opening;await flushUi();
+        expect(tab.api.state.active.turns.map((turn:any)=>turn.id)).toEqual(['history-0','history-1','history-2']);
+        expect([...tab.document.querySelectorAll('.user-turn')].map((node:any)=>node.dataset.turnId)).toEqual(['history-0','history-1','history-2']);
+        expect(tab.api.state.items.get('answer-1')).toBe(liveNode);expect(liveNode.textContent).toContain('Live content must survive.');
+      }finally{releasePage?.({data:[]});tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} discards an older page that returns after editing resets the retained history`,async()=>{
+      let releaseOlder!:(result:any)=>void;
+      const gate=new Promise<any>(resolve=>{releaseOlder=resolve});
+      const tab=await createTab(transport,'edit-older-race',payload=>{
+        if(payload.method==='thread/revert')return rpcReply(payload,{thread:{id:'edit-older-race',cwd:'/tmp/shared-project',canAcceptDirectInput:true,turns:[]},turnsBackwardsCursor:'edit-retained'});
+        if(payload.method==='thread/turns/list'){
+          if(payload.params.cursor==='pre-edit-older')return gate.then(result=>rpcReply(payload,result));
+          if(payload.params.cursor==='edit-retained')return rpcReply(payload,{data:[historyTurn(10)],nextCursor:null});
+          return rpcReply(payload,{data:historyPage(10,14),nextCursor:'pre-edit-older'});
+        }
+        return historyRpcResult(payload);
+      });
+      try{
+        await tab.api.openThread('edit-older-race');tab.document.querySelector('.load-older').click();await flushUi();
+        sendEditedMessage(tab,'history-11','New branch after edit.');await flushUi();
+        expect(tab.api.state.active.turns.map((turn:any)=>turn.id)).toEqual(['history-10']);
+        releaseOlder({data:historyPage(0,10),nextCursor:'obsolete'});await flushUi();
+        expect(tab.api.state.active.turns.map((turn:any)=>turn.id)).toEqual(['history-10']);
+        expect(tab.document.querySelector('#conversation').textContent).not.toContain('Question 0');
+        expect(tab.document.querySelector('.load-older')).toBeNull();
+        expect([...tab.document.querySelectorAll(':scope #conversation > .user-turn')].map((node:any)=>node.querySelector('.user-message').textContent)).toEqual(['Question 10','New branch after edit.']);
+      }finally{releaseOlder?.({data:[]});tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} places retained history before an optimistic replacement and claims it in order`,async()=>{
+      let releasePage!:(result:any)=>void;
+      const gate=new Promise<any>(resolve=>{releasePage=resolve});
+      const tab=await createTab(transport,'optimistic-edit',payload=>{
+        if(payload.method==='thread/revert')return rpcReply(payload,{thread:{id:'optimistic-edit',cwd:'/tmp/shared-project',canAcceptDirectInput:true,turns:[]}});
+        if(payload.method==='thread/turns/list')return gate.then(result=>rpcReply(payload,result));
+        return historyRpcResult(payload);
+      });
+      try{
+        tab.api.syncTurnSnapshot(historyTurn(0));tab.api.syncTurnSnapshot(historyTurn(1));
+        sendEditedMessage(tab,'history-1','Optimistic replacement.');await flushUi();
+        const optimistic=tab.document.querySelector('[data-optimistic-user]');expect(optimistic).not.toBeNull();
+        const replacement=historyTurn(2);replacement.items[0].content[0].text='Optimistic replacement.';
+        releasePage({data:[replacement,historyTurn(0)],nextCursor:null});await flushUi();
+        expect([...tab.document.querySelectorAll('#conversation > .turn')].map((node:any)=>`${node.dataset.turnId}:${node.classList.contains('user-turn')?'user':'assistant'}`)).toEqual(['history-0:user','history-0:assistant','history-2:user','history-2:assistant']);
+        expect(optimistic.isConnected).toBe(true);expect(tab.document.querySelectorAll('.user-turn[data-turn-id="history-2"]')).toHaveLength(1);
+      }finally{releasePage?.({data:[]});tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} never sends an edit to a different conversation if switching while revert is pending`,async()=>{
+      let releaseRevert!:(result:any)=>void;
+      const gate=new Promise<any>(resolve=>{releaseRevert=resolve});
+      const tab=await createTab(transport,'old-edit-thread',payload=>{
+        if(payload.method==='thread/revert')return gate.then(result=>rpcReply(payload,result));
+        if(payload.method==='thread/turns/list')return rpcReply(payload,{data:[historyTurn(50)],nextCursor:null});
+        return historyRpcResult(payload);
+      });
+      try{
+        tab.api.syncTurnSnapshot(historyTurn(0));sendEditedMessage(tab,'history-0','Old conversation edit.');await flushUi();
+        await tab.api.openThread('new-edit-thread');tab.document.querySelector('#prompt').value='Draft for the new conversation.';
+        releaseRevert({thread:{id:'old-edit-thread',turns:[],canAcceptDirectInput:true}});await flushUi();
+        expect(tab.api.state.active.id).toBe('new-edit-thread');expect(tab.calls.some(call=>call.method==='turn/start')).toBe(false);
+        expect(tab.document.querySelector('#prompt').value).toBe('Draft for the new conversation.');
+      }finally{releaseRevert?.({});tab.dom.window.close()}
+    },30000);
+  }
+});

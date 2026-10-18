@@ -46,6 +46,8 @@ describe("WebUI i18n", () => {
     expect(translate("This will permanently delete “{title}”.", "zh-CN", { title: "测试对话" })).toBe("这将永久删除“测试对话”。");
     expect(translate("Reconnecting to Codex…", "zh-CN")).toBe("正在重新连接 Codex…");
     expect(translate("Load more", "zh-CN")).toBe("加载更多");
+    expect(translate("Load earlier messages ({count} turns)", "zh-CN", { count: 50 })).toBe("加载更早的消息（50 轮）");
+    expect(translate("Could not load conversation history", "zh-CN")).toBe("无法加载对话历史");
     expect(translate("This task is currently running in another Codex app or CLI. Close it there, then try again.", "zh-CN")).toContain("另一个 Codex 应用或 CLI");
   });
 

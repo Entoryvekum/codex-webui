@@ -1536,6 +1536,25 @@ svg {
 .conversation-loading {
   margin-top: 25vh;
 }
+.conversation-history-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-bottom: 22px;
+  color: var(--muted);
+}
+.conversation-history-control.initial {
+  margin-top: 25vh;
+}
+.conversation-history-control .load-older {
+  margin: 0;
+}
+.conversation-history-control .load-older:disabled {
+  cursor: wait;
+  opacity: .65;
+}
 .panel-tabs {
   height: 39px;
   display: flex;

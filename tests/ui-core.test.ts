@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, createTurnWindow, filterAppModels, getComposerAutocomplete, mergeThreadSummaries, resolveComposerPlaceholder, resolveConversationFollow, selectModelState, shouldNotifyApproval } from "../public/ui-core.js";
 
 describe("conversation turn window", () => {
-  test("uses a small default page for fast first paint", () => {
-    expect(DEFAULT_TURN_PAGE_SIZE).toBe(20);
+  test("loads fifty turns per conversation page", () => {
+    expect(DEFAULT_TURN_PAGE_SIZE).toBe(50);
   });
 
   test("opens a long conversation with only the newest turns", () => {

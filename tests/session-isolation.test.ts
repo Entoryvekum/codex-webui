@@ -499,3 +499,95 @@ describe('history and editing request races',()=>{
     },30000);
   }
 });
+
+function startDanglingCommand(tab:any,threadId:string,turnId='dangling-turn'){
+  tab.emit({type:'codex/notification',payload:{method:'turn/started',params:{threadId,turn:{id:turnId,status:'inProgress',items:[]}}}});
+  tab.emit({type:'codex/notification',payload:{method:'item/started',params:{threadId,turnId,item:{id:'dangling-command',type:'commandExecution',command:'python3 worker.py',status:'inProgress'}}}});
+}
+
+describe('terminal turn reconciliation',()=>{
+  for(const transport of ['ws','sse']){
+    for(const status of ['completed','interrupted','failed'])test(`${transport} trusts Codex ${status} over a stale running rollout and settles omitted tools`,async()=>{
+      const tab=await createTab(transport,'stale-rollout-thread',payload=>{
+        if(payload.method==='host/thread/live')return rpcReply(payload,{active:true,turn:{id:'dangling-turn',status:'inProgress',items:[]}});
+        if(payload.method==='thread/turns/list')return rpcReply(payload,{data:[{id:'dangling-turn',status,items:[],...(status==='failed'?{error:{message:'Worker exited.'}}:{})}],nextCursor:null});
+        return historyRpcResult(payload);
+      });
+      try{
+        startDanglingCommand(tab,'stale-rollout-thread');
+        tab.emit({type:'codex/notification',payload:{method:'item/reasoning/summaryTextDelta',params:{threadId:'stale-rollout-thread',turnId:'dangling-turn',itemId:'dangling-reasoning',summaryIndex:0,delta:'Thinking before the worker exited.'}}});
+        expect(tab.document.querySelector('.command-activity.active')).not.toBeNull();
+        await tab.api.syncActiveThread();await flushUi();
+        expect(tab.calls.filter(call=>call.method==='host/thread/live')).toHaveLength(0);
+        expect(tab.calls.filter(call=>call.method==='thread/turns/list').map(call=>call.params.itemsView)).toEqual(['notLoaded','full']);
+        expect(tab.document.querySelector('#sendButton').dataset.turnId).toBe('');
+        const turn=tab.document.querySelector('.assistant-turn[data-turn-id="dangling-turn"]');
+        expect(turn.dataset.status).toBe(status);expect(turn.querySelector('[data-worked-for-divider]').hidden).toBe(false);
+        expect(turn.querySelectorAll('.activity-item.active')).toHaveLength(0);expect(turn.querySelectorAll('.loading-shimmer')).toHaveLength(0);
+        expect(tab.api.state.activityItems.get('dangling-turn').get('dangling-command').status).toBe(status);
+        if(status==='failed')expect(turn.querySelector('[data-turn-end-note]').textContent).toContain('Worker exited.');
+        if(status==='interrupted')expect(turn.querySelector('.command-activity').textContent).toContain('Stopped');
+        await tab.api.syncActiveThread();expect(tab.document.querySelector('#sendButton').dataset.turnId).toBe('');
+      }finally{tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} still streams a matching active CLI turn after a lightweight status read`,async()=>{
+      const tab=await createTab(transport,'real-active-thread',payload=>{
+        if(payload.method==='thread/turns/list')return rpcReply(payload,{data:[{id:'dangling-turn',status:'inProgress',items:[]}],nextCursor:null});
+        if(payload.method==='host/thread/live')return rpcReply(payload,{active:true,turn:{id:'dangling-turn',status:'inProgress',items:[{id:'dangling-command',type:'commandExecution',command:'python3 worker.py',status:'inProgress',aggregatedOutput:'Live output.'}]}});
+        return historyRpcResult(payload);
+      });
+      try{
+        startDanglingCommand(tab,'real-active-thread');await tab.api.syncActiveThread();
+        expect(tab.calls.filter(call=>call.method==='thread/turns/list').map(call=>call.params.itemsView)).toEqual(['notLoaded']);
+        expect(tab.calls.filter(call=>call.method==='host/thread/live')).toHaveLength(1);
+        expect(tab.document.querySelector('#sendButton').dataset.turnId).toBe('dangling-turn');
+        expect(tab.document.querySelector('.command-activity.active')).not.toBeNull();
+        expect(tab.api.state.activityItems.get('dangling-turn').get('dangling-command').aggregatedOutput).toBe('Live output.');
+      }finally{tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} rejects live output from an older turn and falls back to the current Codex snapshot`,async()=>{
+      const tab=await createTab(transport,'wrong-live-turn',payload=>{
+        if(payload.method==='thread/turns/list')return rpcReply(payload,{data:[{id:'dangling-turn',status:payload.params.itemsView==='notLoaded'?'inProgress':'interrupted',items:[]}],nextCursor:null});
+        if(payload.method==='host/thread/live')return rpcReply(payload,{active:true,turn:{id:'older-turn',status:'inProgress',items:[{id:'older-message',type:'agentMessage',text:'Stale output from another turn.'}]}});
+        return historyRpcResult(payload);
+      });
+      try{
+        startDanglingCommand(tab,'wrong-live-turn');await tab.api.syncActiveThread();
+        expect(tab.document.querySelector('#sendButton').dataset.turnId).toBe('');
+        expect(tab.document.querySelector('#conversation').textContent).not.toContain('Stale output from another turn.');
+        expect(tab.document.querySelector('.command-activity.active')).toBeNull();
+      }finally{tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} honors a known terminal status even if full item hydration fails`,async()=>{
+      const tab=await createTab(transport,'terminal-read-failure',payload=>{
+        if(payload.method==='thread/turns/list')return payload.params.itemsView==='notLoaded'?rpcReply(payload,{data:[{id:'dangling-turn',status:'interrupted',items:[]}]}):{type:'rpc/error',id:payload.id,error:'Could not load turn items'};
+        return historyRpcResult(payload);
+      });
+      try{
+        startDanglingCommand(tab,'terminal-read-failure');await tab.api.syncActiveThread();
+        expect(tab.document.querySelector('#sendButton').dataset.turnId).toBe('');
+        expect(tab.document.querySelector('.command-activity.active')).toBeNull();
+        expect(tab.document.querySelector('[data-worked-for-divider]').hidden).toBe(false);
+      }finally{tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} displays stop errors and lets reconciliation clear an already interrupted turn`,async()=>{
+      const tab=await createTab(transport,'stop-failure-thread',payload=>{
+        if(payload.method==='turn/interrupt')return {type:'rpc/error',id:payload.id,error:'No turn is currently running'};
+        if(payload.method==='thread/turns/list')return rpcReply(payload,{data:[{id:'dangling-turn',status:'interrupted',items:[]}],nextCursor:null});
+        return historyRpcResult(payload);
+      });
+      try{
+        startDanglingCommand(tab,'stop-failure-thread');
+        tab.document.querySelector('#composer').dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));await flushUi();
+        expect(tab.document.querySelector('#toast').textContent).toContain('No turn is currently running');
+        expect(tab.calls.find(call=>call.method==='turn/interrupt').params).toEqual({threadId:'stop-failure-thread',turnId:'dangling-turn'});
+        expect(tab.calls.some(call=>call.method==='thread/resume'||call.method==='turn/start')).toBe(false);
+        await tab.api.syncActiveThread();expect(tab.document.querySelector('#sendButton').dataset.turnId).toBe('');
+      }finally{tab.dom.window.close()}
+    },30000);
+  }
+});

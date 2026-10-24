@@ -436,7 +436,7 @@ function formatWorkedDuration(durationMs){if(!Number.isFinite(durationMs)||durat
 function turnDurationMs(turn={}){if(Number.isFinite(turn.durationMs))return turn.durationMs;if(Number.isFinite(turn.startedAt)&&Number.isFinite(turn.completedAt))return Math.max(0,(turn.completedAt-turn.startedAt)*1000);if(Number.isFinite(turn.startedAtMs)&&Number.isFinite(turn.completedAtMs))return Math.max(0,turn.completedAtMs-turn.startedAtMs);return undefined}
 function codexErrorType(error){const info=error?.codexErrorInfo;if(!info)return'';const key=typeof info==='string'?info:Object.keys(info)[0],details=typeof info==='object'?info[key]:null,labels={contextWindowExceeded:'Context window exceeded',sessionBudgetExceeded:'Session budget exceeded',usageLimitExceeded:'Usage limit exceeded',rateLimitExceeded:'Rate limit exceeded',serverOverloaded:'Server overloaded',cyberPolicy:'Blocked by cyber safety policy',misalignmentPolicyViolation:'Blocked by safety policy',httpConnectionFailed:'HTTP connection failed',responseStreamConnectionFailed:'Response stream connection failed',internalServerError:'Internal server error',unauthorized:'Unauthorized',badRequest:'Bad request',threadRollbackFailed:'Thread rollback failed',sandboxError:'Sandbox error',responseStreamDisconnected:'Response stream disconnected',responseTooManyFailedAttempts:'Too many failed response attempts',activeTurnNotSteerable:'Active turn cannot be steered',other:'Other API error'},label=t(labels[key]||key),rawStatus=details?.httpStatusCode,httpStatus=rawStatus==null?NaN:Number(rawStatus);return Number.isFinite(httpStatus)?`${label} (HTTP ${httpStatus})`:label}
 function failedTurnNote(error){if(typeof error==='string')error={message:error};const type=codexErrorType(error),heading=[t('API request failed'),type].filter(Boolean).join(' · '),details=[error?.message,error?.additionalDetails].filter((value,index,all)=>value&&value!==heading&&all.indexOf(value)===index);return[heading,...details].join('\n')}
-function syncWorkedForDivider(turnId,durationMs,status,error){const turn=state.turns.get(turnId),divider=state.dividers.get(turnId);if(!turn||!divider)return;if(Number.isFinite(durationMs))turn.dataset.durationMs=String(durationMs);if(status)turn.dataset.status=status;if(error)turn.dataset.errorMessage=failedTurnNote(error);else if(status&&status!=='failed')delete turn.dataset.errorMessage;const terminal=['completed','failed','interrupted'].includes(turn.dataset.status);divider.hidden=!terminal;const duration=formatWorkedDuration(Number(turn.dataset.durationMs)),label=divider.querySelector('span');label.hidden=!duration;label.textContent=duration?`Worked for ${duration}`:'';const note=turn.querySelector('[data-turn-end-note]'),message=turn.dataset.status==='failed'?(turn.dataset.errorMessage||t('API request failed')):turn.dataset.status==='interrupted'?t('Turn interrupted by user'):'';note.hidden=!message;note.textContent=message}
+function syncWorkedForDivider(turnId,durationMs,status,error){const turn=state.turns.get(turnId),divider=state.dividers.get(turnId);if(!turn||!divider)return;if(Number.isFinite(durationMs))turn.dataset.durationMs=String(durationMs);if(status)turn.dataset.status=status;if(error)turn.dataset.errorMessage=failedTurnNote(error);else if(status&&status!=='failed')delete turn.dataset.errorMessage;const terminal=['completed','failed','interrupted'].includes(turn.dataset.status);divider.hidden=!terminal;const duration=formatWorkedDuration(Number(turn.dataset.durationMs)),label=divider.querySelector('span');label.hidden=!duration;label.textContent=duration?`Worked for ${duration}`:'';const note=turn.querySelector('[data-turn-end-note]'),message=turn.dataset.status==='failed'?(turn.dataset.errorMessage||t('API request failed')):turn.dataset.status==='interrupted'?t(turn.dataset.interruptionSource==='user'?'Turn interrupted by user':'Turn interrupted'):'';note.hidden=!message;note.textContent=message}
 function reasoningTokenStorageKey(threadId,turnId){return`codex-webui-reasoning-tokens:${threadId}:${turnId}`}
 function reasoningTurnState(turnId,create=false){let value=state.reasoningGroups.get(turnId);if(!value&&create){value={groups:new Map,itemToGroup:new Map,activeGroupId:null};state.reasoningGroups.set(turnId,value)}return value}
 function createReasoningGroup(turnState,id,tokens=0,settled=false){const group={id:String(id),memberIds:new Set,items:new Map,tokens:Number(tokens)||0,settled:Boolean(settled||Number(tokens)>0)};turnState.groups.set(group.id,group);return group}
@@ -450,6 +450,7 @@ function renderTurn(turn,root=$('#conversation')){
   for(const group of turnState.groups.values())if(group.tokens>0&&!group.items.size)upsertItem(reasoningGroupItem(group,turn.id),turn.id,root,false);
   if(!turnState.groups.size)state.reasoningGroups.delete(turn.id);
   if(['completed','failed','interrupted'].includes(status)){
+    ensureTurnTimeline(turn.id,root);
     // A stopped runtime can leave tool calls without item/completed events.
     // Settle those existing rows even when the final snapshot omits them.
     for(const item of [...(state.activityItems.get(turn.id)?.values()||[])]){
@@ -623,6 +624,19 @@ async function forkConversationAt(turnId,button){
   try{const result=await rpc('thread/fork',{threadId,lastTurnId:turnId,excludeTurns:true,deferGoalContinuation:true}),thread=result.thread;if(!await openThread(thread.id,thread))throw new Error(t('Could not fork this conversation'));prependThread({...thread,...state.active});toast(t('Fork created'))}
   catch(error){if(!error?.silentTransportSwitch)toast(error?.message||t('Could not fork this conversation'),4200);if(button.isConnected){button.disabled=false;button.removeAttribute('aria-busy')}}
 }
+async function revertEditedThread(threadId,turnId,isCurrent){
+  const resume=async()=>{await resumeActiveThread();if(!isCurrent())throw transportSwitchError()};
+  const needsResume=state.active?.canAcceptDirectInput!==true;
+  if(needsResume)await resume();
+  try{return await rpc('thread/revert',{threadId,beforeTurnId:turnId})}
+  catch(error){
+    // A service restart can invalidate a capability cached by the open tab.
+    // Retry only a missing runtime, once, after a metadata-only resume.
+    if(needsResume||bridgeErrorCode(error)!==THREAD_NOT_FOUND||!isCurrent())throw error;
+  }
+  await resume();
+  return rpc('thread/revert',{threadId,beforeTurnId:turnId});
+}
 async function submitEditedUserMessage(turn,text){
   const threadId=state.active?.id,turnId=turn.dataset.turnId,form=turn.querySelector('.user-message-editor');
   if(!threadId||!turnId||!text||activeTurnId()||form?.getAttribute('aria-busy')==='true')return;
@@ -630,8 +644,9 @@ async function submitEditedUserMessage(turn,text){
   form?.setAttribute('aria-busy','true');for(const button of form?.querySelectorAll('button')||[])button.disabled=true;
   const textarea=form?.querySelector('textarea');if(textarea)textarea.disabled=true;
   try{
-    const result=await rpc('thread/revert',{threadId,beforeTurnId:turnId});
-    if(state.active?.id!==threadId||!conversationRequestGate.isCurrent(requestId))return;
+    const isCurrent=()=>state.active?.id===threadId&&conversationRequestGate.isCurrent(requestId);
+    const result=await revertEditedThread(threadId,turnId,isCurrent);
+    if(!isCurrent())return;
     const history=createConversationHistory(threadId,result.turnsBackwardsCursor);history.metadataLoaded=true;
     activateConversation({...state.active,...result.thread},history);
     // Rehydrate retained history independently: a slow or failed page must not
@@ -655,7 +670,10 @@ async function startNextQueuedSubmission(){const threadId=state.active?.id;if(!t
 async function steerActiveTurn({threadId,turnId,input,clientUserMessageId}){try{const result=await rpc('turn/steer',{threadId,expectedTurnId:turnId,input,clientUserMessageId});markPendingMessageAccepted(clientUserMessageId,{turnId:result.turnId||turnId,kind:'steer'});return}catch(error){if(bridgeErrorCode(error)!==THREAD_NOT_FOUND||state.active?.id!==threadId)throw error}await resumeActiveThread();const result=await rpc('turn/steer',{threadId,expectedTurnId:turnId,input,clientUserMessageId});markPendingMessageAccepted(clientUserMessageId,{turnId:result.turnId||turnId,kind:'steer'})}
 async function interruptActiveTurn(){
   const threadId=state.active?.id,turnId=activeTurnId();if(!threadId||!turnId)return;
-  try{await rpc('turn/interrupt',{threadId,turnId})}
+  try{
+    await rpc('turn/interrupt',{threadId,turnId});
+    if(state.active?.id===threadId){const turn=state.turns.get(turnId);if(turn){turn.dataset.interruptionSource='user';syncWorkedForDivider(turnId)}}
+  }
   catch(error){if(state.active?.id===threadId&&!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200)}
   finally{if(state.active?.id===threadId)scheduleActiveThreadSync(0)}
 }

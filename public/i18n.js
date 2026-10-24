@@ -292,6 +292,7 @@ Object.assign(ZH_CN, {
   "Activity failed": "操作失败",
   "API request failed": "API 请求失败",
   "Turn interrupted by user": "本轮已由用户中止",
+  "Turn interrupted": "本轮已中断",
   "Context window exceeded": "超出上下文窗口",
   "Session budget exceeded": "超出会话预算",
   "Usage limit exceeded": "超出用量限制",

@@ -36,6 +36,7 @@ describe("WebUI i18n", () => {
     expect(translate("Usage limit exceeded", "zh-CN")).toBe("超出用量限制");
     expect(translate("Response stream disconnected", "zh-CN")).toBe("响应流已断开");
     expect(translate("Turn interrupted by user", "zh-CN")).toBe("本轮已由用户中止");
+    expect(translate("Turn interrupted", "zh-CN")).toBe("本轮已中断");
     expect(translate("Custom (config.toml)", "zh-CN")).toBe("自定义（config.toml）");
     expect(translate("Profile defaults", "zh-CN")).toBe("配置方案默认值");
     expect(translate("Profile: bifrost", "zh-CN")).toBe("配置方案：bifrost");

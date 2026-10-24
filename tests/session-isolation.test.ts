@@ -215,6 +215,9 @@ function historyRpcResult(payload:any){
   return rpcReply(payload,{data:[],nextCursor:null,active:false});
 }
 function sendEditedMessage(tab:any,turnId:string,text:string){
+  // Seeded conversations represent a loaded runtime unless a test explicitly
+  // supplies the unloaded/unknown capability returned after a service restart.
+  if(!Object.hasOwn(tab.api.state.active,'canAcceptDirectInput'))tab.api.state.active.canAcceptDirectInput=true;
   const turn=tab.document.querySelector(`.user-turn[data-turn-id="${turnId}"]`);
   turn.querySelector('[aria-label="Edit"]').click();
   const form=turn.querySelector('form');form.querySelector('textarea').value=text;
@@ -588,6 +591,135 @@ describe('terminal turn reconciliation',()=>{
         expect(tab.calls.some(call=>call.method==='thread/resume'||call.method==='turn/start')).toBe(false);
         await tab.api.syncActiveThread();expect(tab.document.querySelector('#sendButton').dataset.turnId).toBe('');
       }finally{tab.dom.window.close()}
+    },30000);
+  }
+});
+
+describe('editing unloaded conversations and interruption attribution',()=>{
+  for(const transport of ['ws','sse']){
+    test(`${transport} resumes an unloaded thread without history before reverting and sending an edit`,async()=>{
+      let releaseResume!:()=>void;
+      const gate=new Promise<void>(resolve=>{releaseResume=resolve});
+      const tab=await createTab(transport,'unloaded-edit',async payload=>{
+        if(payload.method==='thread/resume'){
+          await gate;return rpcReply(payload,{thread:{id:'unloaded-edit',cwd:'/tmp/shared-project',canAcceptDirectInput:true,turns:[]}});
+        }
+        if(payload.method==='thread/revert')return rpcReply(payload,{thread:{id:'unloaded-edit',cwd:'/tmp/shared-project',canAcceptDirectInput:true,turns:[]},turnsBackwardsCursor:'retained-unloaded'});
+        if(payload.method==='thread/turns/list')return rpcReply(payload,{data:[historyTurn(0)],nextCursor:null});
+        return historyRpcResult(payload);
+      });
+      try{
+        tab.api.syncTurnSnapshot(historyTurn(0));tab.api.syncTurnSnapshot(historyTurn(1));tab.api.state.active.canAcceptDirectInput=null;
+        const original=tab.document.querySelector('.user-turn'),{form}=sendEditedMessage(tab,'history-1','Edit after opening a stored conversation.');await flushUi();
+        expect(tab.calls.map(call=>call.method)).toEqual(['thread/resume']);
+        expect(tab.calls[0].params).toEqual({threadId:'unloaded-edit',excludeTurns:true});
+        expect(original.isConnected).toBe(true);expect(tab.api.state.active.turns).toHaveLength(2);expect(form.querySelector('textarea').disabled).toBe(true);
+        releaseResume();await flushUi();
+        expect(tab.calls.filter(call=>['thread/resume','thread/revert','turn/start'].includes(call.method)).map(call=>call.method)).toEqual(['thread/resume','thread/revert','turn/start']);
+        expect(tab.calls.find(call=>call.method==='thread/revert').params.beforeTurnId).toBe('history-1');
+        expect(tab.calls.find(call=>call.method==='turn/start').params.input[0].text).toBe('Edit after opening a stored conversation.');
+        expect(tab.calls.some(call=>call.params?.includeTurns===true)).toBe(false);
+        expect(tab.document.querySelector('#conversation').textContent).toContain('Question 0');
+      }finally{releaseResume?.();tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} resumes and retries once when a cached loaded thread disappears after a service restart`,async()=>{
+      let attempts=0;
+      const tab=await createTab(transport,'restart-edit',payload=>{
+        if(payload.method==='thread/revert'){
+          if(attempts++===0)return {type:'rpc/error',id:payload.id,error:'thread restart-edit not found',code:'thread_not_found'};
+          return rpcReply(payload,{thread:{id:'restart-edit',cwd:'/tmp/shared-project',canAcceptDirectInput:true,turns:[]}});
+        }
+        if(payload.method==='thread/resume')return rpcReply(payload,{thread:{id:'restart-edit',cwd:'/tmp/shared-project',canAcceptDirectInput:true,turns:[]}});
+        return historyRpcResult(payload);
+      });
+      try{
+        tab.api.syncTurnSnapshot(historyTurn(0));tab.api.state.active.canAcceptDirectInput=true;
+        sendEditedMessage(tab,'history-0','Recover this loaded runtime.');await flushUi();
+        expect(tab.calls.filter(call=>['thread/revert','thread/resume','turn/start'].includes(call.method)).map(call=>call.method)).toEqual(['thread/revert','thread/resume','thread/revert','turn/start']);
+        expect(tab.calls.filter(call=>call.method==='thread/resume')).toHaveLength(1);
+        expect(tab.calls.find(call=>call.method==='thread/resume').params.excludeTurns).toBe(true);
+        expect(tab.calls.find(call=>call.method==='turn/start').params.input[0].text).toBe('Recover this loaded runtime.');
+      }finally{tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} leaves the edit and existing history intact if lightweight resume fails`,async()=>{
+      const tab=await createTab(transport,'failed-edit-resume',payload=>{
+        expect(payload.method).toBe('thread/resume');return {type:'rpc/error',id:payload.id,error:'Codex request timed out: thread/resume'};
+      });
+      try{
+        tab.api.syncTurnSnapshot(historyTurn(0));tab.api.state.active.canAcceptDirectInput=null;
+        const {form}=sendEditedMessage(tab,'history-0','Keep this edited text.');await flushUi();
+        expect(tab.calls.map(call=>call.method)).toEqual(['thread/resume']);
+        expect(form.isConnected).toBe(true);expect(form.querySelector('textarea').value).toBe('Keep this edited text.');expect(form.querySelector('textarea').disabled).toBe(false);
+        expect(tab.document.querySelector('#conversation').textContent).toContain('Answer 0');
+        expect(tab.document.querySelector('#toast').textContent).toContain('thread/resume');
+      }finally{tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} preserves the draft and stops retrying if revert is still missing after resume`,async()=>{
+      const tab=await createTab(transport,'deleted-edit',payload=>{
+        if(payload.method==='thread/revert')return {type:'rpc/error',id:payload.id,error:'thread not found',code:'thread_not_found'};
+        if(payload.method==='thread/resume')return rpcReply(payload,{thread:{id:'deleted-edit',cwd:'/tmp/shared-project',canAcceptDirectInput:true,turns:[]}});
+        return historyRpcResult(payload);
+      });
+      try{
+        tab.api.syncTurnSnapshot(historyTurn(0));tab.api.state.active.canAcceptDirectInput=true;
+        const {form}=sendEditedMessage(tab,'history-0','Do not discard a failed edit.');await flushUi();
+        expect(tab.calls.filter(call=>call.method==='thread/revert')).toHaveLength(2);
+        expect(tab.calls.filter(call=>call.method==='thread/resume')).toHaveLength(1);
+        expect(tab.calls.some(call=>call.method==='turn/start')).toBe(false);
+        expect(form.querySelector('textarea').value).toBe('Do not discard a failed edit.');expect(form.querySelector('textarea').disabled).toBe(false);
+        expect(tab.document.querySelector('#conversation').textContent).toContain('Answer 0');
+      }finally{tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} never reverts after switching conversations while resume is pending`,async()=>{
+      let releaseResume!:()=>void;
+      const gate=new Promise<void>(resolve=>{releaseResume=resolve});
+      const tab=await createTab(transport,'resuming-edit',async payload=>{
+        if(payload.method==='thread/resume'){await gate;return rpcReply(payload,{thread:{id:'resuming-edit',cwd:'/tmp/shared-project',canAcceptDirectInput:true,turns:[]}})}
+        if(payload.method==='thread/turns/list')return rpcReply(payload,{data:[historyTurn(10)],nextCursor:null});
+        return historyRpcResult(payload);
+      });
+      try{
+        tab.api.syncTurnSnapshot(historyTurn(0));tab.api.state.active.canAcceptDirectInput=null;
+        sendEditedMessage(tab,'history-0','Old thread draft.');await flushUi();
+        await tab.api.openThread('new-conversation');tab.document.querySelector('#prompt').value='New thread draft.';
+        releaseResume();await flushUi();
+        expect(tab.api.state.active.id).toBe('new-conversation');expect(tab.calls.some(call=>call.method==='thread/revert'||call.method==='turn/start')).toBe(false);
+        expect(tab.document.querySelector('#prompt').value).toBe('New thread draft.');
+      }finally{releaseResume?.();tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} does not attribute a restored interruption to the user`,async()=>{
+      const tab=await createTab(transport,'restored-interruption');
+      try{
+        tab.api.syncTurnSnapshot({...historyTurn(0),status:'interrupted'});
+        const note=tab.document.querySelector('[data-turn-end-note]');
+        expect(note.hidden).toBe(false);expect(note.textContent).toBe('Turn interrupted');expect(note.textContent).not.toContain('by user');
+        expect(tab.document.querySelector('[data-worked-for-divider]').hidden).toBe(false);
+      }finally{tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} attributes a confirmed stop to the user, including when completion arrives before the acknowledgment`,async()=>{
+      let releaseStop!:()=>void;
+      const gate=new Promise<void>(resolve=>{releaseStop=resolve});
+      const tab=await createTab(transport,'confirmed-stop',async payload=>{
+        if(payload.method==='turn/interrupt')await gate;
+        if(payload.method==='thread/turns/list')return rpcReply(payload,{data:[{id:'dangling-turn',status:'interrupted',items:[]}],nextCursor:null});
+        return historyRpcResult(payload);
+      });
+      try{
+        startDanglingCommand(tab,'confirmed-stop');
+        tab.document.querySelector('#composer').dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));await flushUi();
+        tab.emit({type:'codex/notification',payload:{method:'turn/completed',params:{threadId:'confirmed-stop',turn:{id:'dangling-turn',status:'interrupted',items:[]}}}});
+        expect(tab.document.querySelector('[data-turn-end-note]').textContent).toBe('Turn interrupted');
+        releaseStop();await flushUi();
+        expect(tab.document.querySelector('[data-turn-end-note]').textContent).toBe('Turn interrupted by user');
+        await tab.api.openThread('confirmed-stop');await flushUi();
+        expect(tab.document.querySelector('[data-turn-end-note]').textContent).toBe('Turn interrupted');
+      }finally{releaseStop?.();tab.dom.window.close()}
     },30000);
   }
 });

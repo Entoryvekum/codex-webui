@@ -23,6 +23,7 @@ async function createTab(transport:string,threadId:string,handleRpc?:(payload:an
   const rpcResult=async(payload:any)=>{
     calls.push(payload);
     if(handleRpc)return handleRpc(payload);
+    if(payload.type==='codex/response'||payload.type==='codex/error')return {type:'ack'};
     expect(['turn/start','turn/steer','turn/interrupt','thread/resume','thread/queue/start']).not.toContain(payload.method);
     return {type:'rpc/result',id:payload.id,result:{data:[],nextCursor:null,active:false,thread:{id:payload.params.threadId,turns:[]}}};
   };
@@ -30,7 +31,7 @@ async function createTab(transport:string,threadId:string,handleRpc?:(payload:an
     static CONNECTING=0;static OPEN=1;static CLOSING=2;static CLOSED=3;
     readyState=1;onmessage:any;
     constructor(){if(transport==='sse')throw new Error('Use mocked SSE');socket=this}
-    send(raw:string){void rpcResult(JSON.parse(raw)).then(result=>this.onmessage({data:JSON.stringify(result)}))}
+    send(raw:string){void rpcResult(JSON.parse(raw)).then(result=>this.onmessage?.({data:JSON.stringify(result)}))}
     close(){this.readyState=3}
   }
   window.WebSocket=MockWebSocket;
@@ -43,6 +44,7 @@ async function createTab(transport:string,threadId:string,handleRpc?:(payload:an
   window.fetch=async(resource:string,options:any={})=>{
     const url=new URL(resource,window.location.href);
     if(url.pathname==='/api/rpc')return Response.json(await rpcResult(JSON.parse(options.body)));
+    if(url.pathname==='/api/codex/respond'){const payload=JSON.parse(options.body);return Response.json(await rpcResult({...payload,type:payload.error?'codex/error':'codex/response'}))}
     if(url.pathname==='/api/config')return Response.json({home:'/tmp',defaultCwd:'/tmp/shared-project'});
     return Response.json({});
   };
@@ -52,7 +54,7 @@ async function createTab(transport:string,threadId:string,handleRpc?:(payload:an
   const api=window.__codexWebuiDebug;
   expect(api.state.transport).toBe(transport);
   api.startNewTask();api.state.active={id:threadId,name:threadId,cwd:'/tmp/shared-project',turns:[]};api.renderHeader();
-  return {dom,api,calls,document:window.document,emit(message:any){(transport==='ws'?socket:events).onmessage({data:JSON.stringify(message)})}};
+  return {dom,api,calls,document:window.document,emit(message:any){(api.state.transport==='ws'?socket:events).onmessage({data:JSON.stringify(message)})}};
 }
 
 describe('same-project session isolation',()=>{
@@ -722,4 +724,183 @@ describe('editing unloaded conversations and interruption attribution',()=>{
       }finally{releaseStop?.();tab.dom.window.close()}
     },30000);
   }
+});
+
+function approvalRequest(id=801,threadId='approval-thread',command='echo APPROVAL_RESUMED'){
+  return {id,method:'item/commandExecution/requestApproval',params:{threadId,turnId:'approval-turn',itemId:'approval-command',command,availableDecisions:['accept','decline']}};
+}
+function approvalHistory(){
+  return {id:'approval-turn',status:'inProgress',items:[
+    {id:'approval-prompt',type:'userMessage',content:[{type:'text',text:'Run the command.'}]},
+    {id:'approval-output',type:'agentMessage',phase:'commentary',text:'History before the approval.'},
+    {id:'approval-command',type:'commandExecution',command:'echo APPROVAL_RESUMED',status:'inProgress'},
+  ]};
+}
+function emitApproval(tab:any,request:any){tab.emit({type:'codex/request',payload:request})}
+
+describe('approval recovery after refresh',()=>{
+  for(const transport of ['ws','sse']){
+    test(`${transport} keeps replayed approvals before startup restores the conversation and submits the original request`,async()=>{
+      let releaseStartup!:()=>void,toolWaiting=true;
+      const startupGate=new Promise<void>(resolve=>{releaseStartup=resolve});
+      const request=approvalRequest(),responses:any[]=[];
+      const handleRpc=async(payload:any)=>{
+        if(payload.type==='codex/response'){responses.push(payload);toolWaiting=false;return {type:'ack'}}
+        if(payload.method==='model/list'){await startupGate;return rpcReply(payload,{data:[]})}
+        if(payload.method==='thread/list')return rpcReply(payload,{data:[{id:'approval-thread',name:'Waiting approval',cwd:'/tmp/shared-project'}],nextCursor:null});
+        if(payload.method==='thread/turns/list')return rpcReply(payload,{data:[approvalHistory()],nextCursor:null});
+        return historyRpcResult(payload);
+      };
+      const original=await createTab(transport,'approval-thread',handleRpc);
+      emitApproval(original,request);expect(original.document.querySelectorAll('.approval-card')).toHaveLength(1);
+      await flushUi();original.dom.window.close();
+      const tab=await createTab(transport,'approval-thread',handleRpc);
+      try{
+        tab.api.startNewTask();tab.dom.window.localStorage.setItem('codex-webui-active-thread','approval-thread');
+        tab.emit({type:'bridge/status',status:'connected'});
+        emitApproval(tab,request);emitApproval(tab,request);await flushUi();
+        expect(tab.api.state.active).toBeNull();expect(tab.api.state.pendingServerRequests.size).toBe(1);
+        expect(tab.document.querySelectorAll('.approval-card')).toHaveLength(0);expect(toolWaiting).toBe(true);expect(responses).toHaveLength(0);
+        releaseStartup();await flushUi();
+        expect(tab.api.state.active.id).toBe('approval-thread');expect(tab.document.querySelectorAll('.approval-card')).toHaveLength(1);
+        expect(tab.document.querySelector('#conversation').textContent).toContain('History before the approval.');
+        expect(tab.document.querySelector('.waiting-approval')).not.toBeNull();
+        const form=tab.document.querySelector('.approval-actions');
+        form.dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));
+        form.dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));await flushUi();
+        expect(responses).toHaveLength(1);expect(responses[0].requestId).toBe(request.id);expect(responses[0].result).toEqual({decision:'accept'});
+        expect(toolWaiting).toBe(false);expect(tab.api.state.pendingServerRequests.size).toBe(0);expect(tab.document.querySelectorAll('.approval-card')).toHaveLength(0);
+      }finally{releaseStartup?.();await flushUi();tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} displays an approval while history is loading and preserves its card when the page arrives`,async()=>{
+      let releasePage!:(result:any)=>void;
+      const pageGate=new Promise<any>(resolve=>{releasePage=resolve});
+      const tab=await createTab(transport,'approval-thread',payload=>payload.method==='thread/turns/list'?pageGate.then(result=>rpcReply(payload,result)):historyRpcResult(payload));
+      try{
+        const opening=tab.api.openThread('approval-thread');await flushUi();
+        expect(tab.api.state.history.initialized).toBe(false);
+        emitApproval(tab,approvalRequest());
+        const card=tab.document.querySelector('.approval-card');expect(card).not.toBeNull();
+        // Rendering a card must not create a placeholder turn that hides the
+        // actual history when the initial page is finally inserted.
+        expect(tab.api.state.turns.size).toBe(0);
+        releasePage({data:[approvalHistory()],nextCursor:null});await opening;await flushUi();
+        expect(card.isConnected).toBe(true);expect(tab.document.querySelectorAll('.approval-card')).toHaveLength(1);
+        expect(tab.document.querySelector('#conversation').textContent).toContain('History before the approval.');
+        expect(tab.document.querySelector('.command-activity')).not.toBeNull();expect(tab.document.querySelector('.waiting-approval')).not.toBeNull();
+      }finally{releasePage?.({data:[]});tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} removes a replayed request resolved by another tab before this conversation is restored`,async()=>{
+      const tab=await createTab(transport,'approval-thread',payload=>payload.method==='thread/turns/list'?rpcReply(payload,{data:[approvalHistory()],nextCursor:null}):historyRpcResult(payload));
+      try{
+        tab.api.startNewTask();emitApproval(tab,approvalRequest());
+        expect(tab.api.state.pendingServerRequests.size).toBe(1);
+        tab.emit({type:'codex/notification',payload:{method:'serverRequest/resolved',params:{threadId:'approval-thread',requestId:801}}});
+        await tab.api.openThread('approval-thread');await flushUi();
+        expect(tab.api.state.pendingServerRequests.size).toBe(0);expect(tab.document.querySelectorAll('.approval-card')).toHaveLength(0);
+        expect(tab.calls.some(call=>call.type==='codex/response'||call.type==='codex/error')).toBe(false);
+      }finally{await flushUi();tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} restores only the open conversation's approvals and retains other pending requests when switching`,async()=>{
+      const tab=await createTab(transport,'thread-a',historyRpcResult);
+      try{
+        emitApproval(tab,approvalRequest(801,'thread-a','echo thread-a'));
+        emitApproval(tab,approvalRequest(802,'thread-b','echo thread-b'));
+        expect(tab.api.state.pendingServerRequests.size).toBe(2);expect(tab.document.querySelector('.approval-card').textContent).toContain('echo thread-a');
+        await tab.api.openThread('thread-b');await flushUi();
+        expect(tab.document.querySelectorAll('.approval-card')).toHaveLength(1);expect(tab.document.querySelector('.approval-card').textContent).toContain('echo thread-b');
+        await tab.api.openThread('thread-a');await flushUi();
+        expect(tab.document.querySelectorAll('.approval-card')).toHaveLength(1);expect(tab.document.querySelector('.approval-card').textContent).toContain('echo thread-a');
+        tab.emit({type:'codex/notification',payload:{method:'serverRequest/resolved',params:{threadId:'thread-b',requestId:802}}});
+        await tab.api.openThread('thread-b');await flushUi();expect(tab.document.querySelectorAll('.approval-card')).toHaveLength(0);
+        expect(tab.api.state.pendingServerRequests.size).toBe(1);expect(tab.calls.some(call=>call.type==='codex/response')).toBe(false);
+      }finally{tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} discards stale approvals on reconnect but keeps requests replayed between connecting and connected`,async()=>{
+      const tab=await createTab(transport,'approval-thread',historyRpcResult);
+      try{
+        tab.emit({type:'bridge/status',status:'connecting'});emitApproval(tab,approvalRequest());
+        tab.emit({type:'bridge/status',status:'connected'});await flushUi();
+        expect(tab.document.querySelectorAll('.approval-card')).toHaveLength(1);
+        if(transport==='ws')tab.api.state.ws.onerror();else tab.api.state.events.onerror();
+        tab.emit({type:'bridge/status',status:'connecting'});
+        expect(tab.api.state.pendingServerRequests.size).toBe(0);expect(tab.document.querySelectorAll('.approval-card')).toHaveLength(0);
+        emitApproval(tab,approvalRequest(802,'approval-thread','echo replayed-new-request'));
+        tab.emit({type:'bridge/status',status:'connected'});await flushUi();
+        expect(tab.document.querySelectorAll('.approval-card')).toHaveLength(1);expect(tab.document.querySelector('.approval-card').textContent).toContain('echo replayed-new-request');
+        expect([...tab.api.state.pendingServerRequests.keys()]).toEqual([802]);
+        tab.emit({type:'bridge/status',status:'disconnected'});
+        expect(tab.document.querySelectorAll('.approval-card')).toHaveLength(0);expect(tab.api.state.pendingServerRequests.size).toBe(0);
+        expect(tab.calls.some(call=>call.type==='codex/response'||call.type==='codex/error')).toBe(false);
+      }finally{await flushUi();tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} keeps approval actionable even when loading conversation history fails`,async()=>{
+      const tab=await createTab(transport,'approval-thread',payload=>{
+        if(payload.type==='codex/response')return {type:'ack'};
+        if(payload.method==='thread/turns/list')return {type:'rpc/error',id:payload.id,error:'History read failed'};
+        return historyRpcResult(payload);
+      });
+      try{
+        tab.api.startNewTask();emitApproval(tab,approvalRequest());await tab.api.openThread('approval-thread');await flushUi();
+        expect(tab.document.querySelector('.conversation-history-control').textContent).toContain('Could not load conversation history');
+        expect(tab.document.querySelector('.approval-card')).not.toBeNull();
+        tab.document.querySelector('.approval-primary').click();await flushUi();
+        expect(tab.calls.filter(call=>call.type==='codex/response')).toHaveLength(1);expect(tab.document.querySelectorAll('.approval-card')).toHaveLength(0);
+      }finally{await flushUi();tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} resolves a late approval without restarting a settled command or automatic scrolling`,async()=>{
+      const tab=await createTab(transport,'approval-thread',historyRpcResult);
+      try{
+        tab.api.syncTurnSnapshot(approvalHistory());emitApproval(tab,approvalRequest());
+        tab.api.state.followConversationOutput=false;
+        const root=tab.document.querySelector('#conversation');root.scrollTop=180;
+        tab.api.syncTurnSnapshot({...approvalHistory(),status:'completed',items:approvalHistory().items.map(item=>({...item,status:'completed'}))});
+        tab.emit({type:'codex/notification',payload:{method:'serverRequest/resolved',params:{threadId:'approval-thread',requestId:801}}});
+        const row=tab.document.querySelector('.command-activity');
+        expect(row.classList.contains('active')).toBe(false);expect(row.querySelector('.loading-shimmer')).toBeNull();
+        expect(tab.document.querySelector('.waiting-approval')).toBeNull();expect(tab.document.querySelectorAll('.approval-card')).toHaveLength(0);
+        expect(tab.api.state.followConversationOutput).toBe(false);expect(root.scrollTop).toBe(180);
+      }finally{tab.dom.window.close()}
+    },30000);
+  }
+
+  test('SSE preserves the approval and re-enables its buttons after submission fails',async()=>{
+    let attempts=0;
+    const tab=await createTab('sse','approval-thread',payload=>{
+      if(payload.type==='codex/response')return attempts++===0?{type:'rpc/error',error:'Approval delivery failed'}:{type:'ack'};
+      return historyRpcResult(payload);
+    });
+    try{
+      emitApproval(tab,approvalRequest());const card=tab.document.querySelector('.approval-card');
+      card.querySelector('.approval-primary').click();await flushUi();
+      expect(card.isConnected).toBe(true);expect(card.querySelector('.approval-primary').disabled).toBe(false);
+      expect(tab.document.querySelector('#toast').textContent).toContain('Approval delivery failed');expect(tab.api.state.pendingServerRequests.size).toBe(1);
+      card.querySelector('.approval-primary').click();await flushUi();
+      expect(card.isConnected).toBe(false);expect(tab.api.state.pendingServerRequests.size).toBe(0);expect(attempts).toBe(2);
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  test('SSE ignores an old response acknowledgment after a new connection reuses a request ID',async()=>{
+    let releaseReply!:()=>void;
+    const gate=new Promise<void>(resolve=>{releaseReply=resolve});
+    const tab=await createTab('sse','approval-thread',async payload=>{
+      if(payload.type==='codex/response'){await gate;return {type:'ack'}}
+      return historyRpcResult(payload);
+    });
+    try{
+      tab.emit({type:'bridge/status',status:'connecting'});emitApproval(tab,approvalRequest());
+      tab.document.querySelector('.approval-primary').click();await flushUi();
+      tab.api.state.events.onerror();tab.emit({type:'bridge/status',status:'connecting'});
+      emitApproval(tab,approvalRequest(801,'approval-thread','echo new-approval-after-restart'));
+      const replacement=tab.document.querySelector('.approval-card');releaseReply();await flushUi();
+      expect(replacement.isConnected).toBe(true);expect(replacement.textContent).toContain('echo new-approval-after-restart');
+      expect(tab.api.state.pendingServerRequests.size).toBe(1);expect(replacement.querySelector('.approval-primary').disabled).toBe(false);
+    }finally{releaseReply?.();await flushUi();tab.dom.window.close()}
+  },30000);
 });

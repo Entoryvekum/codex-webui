@@ -425,6 +425,50 @@ describe('conversation history pagination',()=>{
   }
 });
 
+describe('user message recovery after switching',()=>{
+  for(const transport of ['ws','sse'])for(const source of ['streamed output','partial snapshot','tool event']){
+    test(`${transport} restores the opening bubble when ${source} arrives before history`,async()=>{
+      let delayed=false,releasePage!:(result:any)=>void;
+      const gate=new Promise<any>(resolve=>{releasePage=resolve});
+      const turn={...historyTurn(1),status:'inProgress'};
+      const page={data:[turn],nextCursor:null};
+      const tab=await createTab(transport,'bubble-thread',payload=>{
+        if(payload.method==='thread/turns/list'){
+          if(payload.params.threadId!=='bubble-thread')return rpcReply(payload,{data:[],nextCursor:null});
+          return delayed?gate.then(result=>rpcReply(payload,result)):rpcReply(payload,page);
+        }
+        return historyRpcResult(payload);
+      });
+      try{
+        await tab.api.openThread('bubble-thread');expect(tab.document.querySelector('.user-message').textContent).toBe('Question 1');
+        await tab.api.openThread('other-thread');delayed=true;
+        const reopening=tab.api.openThread('bubble-thread');await flushUi();
+        if(source==='streamed output')tab.api.notify('item/agentMessage/delta',{threadId:'bubble-thread',turnId:turn.id,itemId:'answer-1',delta:'Newer live output.'});
+        else if(source==='partial snapshot')tab.api.syncTurnSnapshot({...turn,items:[{...turn.items[1],text:'Newer live output.'}]});
+        else tab.api.notify('item/started',{threadId:'bubble-thread',turnId:turn.id,item:{id:'live-command',type:'commandExecution',command:'pwd',status:'inProgress'}});
+        const live=source==='tool event'?tab.document.querySelector('.command-activity'):tab.api.state.items.get('answer-1');
+        expect(live).not.toBeNull();expect(tab.document.querySelector('.user-message')).toBeNull();
+        releasePage(page);expect(await reopening).toBe(true);await flushUi();
+        expect(tab.document.querySelectorAll('.user-turn')).toHaveLength(1);
+        expect(tab.document.querySelector('.user-message').textContent).toBe('Question 1');
+        expect(tab.api.state.active.turns[0].items.some((item:any)=>item.id==='user-1')).toBe(true);
+        expect(live.isConnected).toBe(true);
+        if(source!=='tool event')expect(live.textContent).toContain('Newer live output.');
+        expect(tab.document.querySelectorAll('.assistant-turn')).toHaveLength(1);
+        expect([...tab.document.querySelectorAll('#conversation > .turn')].map((node:any)=>node.classList.contains('user-turn')?'user':'assistant')).toEqual(['user','assistant']);
+        const bubble=tab.document.querySelector('.user-turn');
+        // CLI rollout snapshots omit the opening prompt. Preserve the restored
+        // input in the turn model as well as its existing DOM node.
+        tab.api.syncTurnSnapshot({id:turn.id,status:'inProgress',items:[]});
+        expect(tab.api.state.active.turns[0].items.find((item:any)=>item.id==='user-1').content[0].text).toBe('Question 1');
+        expect(tab.document.querySelector('.user-turn')).toBe(bubble);expect(tab.document.querySelectorAll('.user-turn')).toHaveLength(1);
+        tab.api.notify('item/completed',{threadId:'bubble-thread',turnId:turn.id,item:turn.items[0]});
+        expect(tab.document.querySelectorAll('.user-turn')).toHaveLength(1);
+      }finally{releasePage?.(page);await flushUi();tab.dom.window.close()}
+    },30000);
+  }
+});
+
 describe('history and editing request races',()=>{
   for(const transport of ['ws','sse']){
     test(`${transport} keeps live nodes and chronological order when the first page includes a newer turn`,async()=>{

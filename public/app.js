@@ -354,10 +354,16 @@ function renderConversationHistoryControl(){
   }
   root.prepend(control);
 }
+function mergeTurnUserMessages(turn,previous){
+  // Partial snapshots may omit confirmed inputs, but must not erase them.
+  const ids=new Set((turn.items||[]).map(item=>item.id));
+  const missing=(previous?.items||[]).filter(item=>item.type==='userMessage'&&!ids.has(item.id));
+  return missing.length?{...turn,items:[...missing,...(turn.items||[])]}:turn;
+}
 function insertConversationHistory(page){
   const root=$('#conversation'),current=state.active.turns||[],currentById=new Map(current.map(turn=>[turn.id,turn]));
   const pageById=new Map([...page].reverse().map(turn=>[turn.id,turn]));
-  state.active.turns=[...[...pageById.values()].map(turn=>currentById.get(turn.id)||turn),...current.filter(turn=>!pageById.has(turn.id))];
+  state.active.turns=[...[...pageById.values()].map(turn=>currentById.has(turn.id)?mergeTurnUserMessages(currentById.get(turn.id),turn):turn),...current.filter(turn=>!pageById.has(turn.id))];
   const firstNodes=new Map();
   const untrackedTurn=[...root.children].find(node=>node.matches('.turn')&&!currentById.has(node.dataset.turnId));
   for(const node of root.children)if(node.dataset.turnId&&!firstNodes.has(node.dataset.turnId))firstNodes.set(node.dataset.turnId,node);
@@ -365,7 +371,12 @@ function insertConversationHistory(page){
   // Use connected nodes for timeline lookups. Only new turns move into place;
   // existing output, text selections, and approval cards keep their nodes.
   for(const [index,turn]of state.active.turns.entries()){
-    if(currentById.has(turn.id)||firstNodes.has(turn.id))continue;
+    if(currentById.has(turn.id)||firstNodes.has(turn.id)){
+      // Live events can create the timeline before history restores its prompt.
+      // Hydrate missing user bubbles without replacing newer output or edits.
+      for(const item of turn.items||[])if(item.type==='userMessage'&&!state.items.get(item.id)?.isConnected)upsertItem(item,turn.id,root,false);
+      continue;
+    }
     renderTurn(turn,root);
     const fragment=document.createDocumentFragment();
     const nodes=[...root.children].filter(node=>node.dataset.turnId===turn.id);
@@ -799,7 +810,14 @@ function activeTurnId(){return $('#sendButton')?.dataset.turnId||''}
 function syncComposerSubmitState(){const button=$('#sendButton');if(!button)return;const mode=activeTurnId()?($('#prompt').value.trim()?'queue':'stop'):'send',label=mode==='stop'?'Stop':mode==='queue'?'Queue message':'Send message';button.dataset.submitMode=mode;button.classList.toggle('stop',mode==='stop');button.classList.toggle('queue',mode==='queue');button.innerHTML=codexIcon(mode==='stop'?'square':'arrowUp');button.title=mode==='queue'?t('Queue message (Ctrl+Enter to send immediately)'):t(label);button.setAttribute('aria-label',t(label))}
 function setActiveTurnId(turnId=''){const button=$('#sendButton');if(!button)return;button.dataset.turnId=turnId||'';syncComposerSubmitState();syncMessageActionAvailability()}
 function syncTurnRuntime(turn){const active=turn?.status==='inProgress';if(active)setActiveTurnId(turn.id);else if(activeTurnId()===turn?.id)setActiveTurnId('')}
-function syncTurnSnapshot(turn,threadId=state.active?.id){if(!turn||!threadId||threadId!==state.active?.id)return false;const root=$('#conversation'),turns=state.active.turns||[],index=turns.findIndex(existing=>existing.id===turn.id);if(index<0)turns.push(turn);else turns[index]=turn;state.active.turns=turns;root.querySelectorAll('.conversation-loading').forEach(node=>node.remove());renderTurn(turn,root);syncTurnRuntime(turn);renderPendingServerRequests();scrollBottom();return true}
+function syncTurnSnapshot(turn,threadId=state.active?.id){
+  if(!turn||!threadId||threadId!==state.active?.id)return false;
+  const root=$('#conversation'),turns=state.active.turns||[],index=turns.findIndex(existing=>existing.id===turn.id);
+  if(index<0)turns.push(turn);
+  else{turn=mergeTurnUserMessages(turn,turns[index]);turns[index]=turn}
+  state.active.turns=turns;root.querySelectorAll('.conversation-loading').forEach(node=>node.remove());
+  renderTurn(turn,root);syncTurnRuntime(turn);renderPendingServerRequests();scrollBottom();return true;
+}
 async function syncActiveThread(){if(activeThreadSyncInFlight||!state.active||(state.history&&!state.history.initialized)){scheduleActiveThreadSync();return}const generation=activeThreadSyncGeneration,threadId=state.active.id;activeThreadSyncInFlight=true;let nextDelay=ACTIVE_THREAD_SYNC_IDLE_MS;try{const turn=await latestThreadTurn(threadId);if(generation!==activeThreadSyncGeneration||threadId!==state.active?.id)return;if(turn){const signature=JSON.stringify(turn);nextDelay=turn.status==='inProgress'?ACTIVE_THREAD_SYNC_ACTIVE_MS:ACTIVE_THREAD_SYNC_IDLE_MS;if(signature!==activeThreadSyncSignature){activeThreadSyncSignature=signature;syncTurnSnapshot(turn,threadId)}if(turn.status!=='inProgress')void startNextQueuedSubmission()}}catch{}finally{activeThreadSyncInFlight=false;if(generation===activeThreadSyncGeneration&&threadId===state.active?.id)scheduleActiveThreadSync(nextDelay)}}
 function resizePrompt(){const e=$('#prompt');e.style.height='auto';e.style.height=Math.min(190,e.scrollHeight)+'px';syncComposerSubmitState()}
 function handleConversationScroll(){const root=$('#conversation'),scrollTop=root.scrollTop;state.followConversationOutput=resolveConversationFollow({following:state.followConversationOutput,previousScrollTop:conversationLastScrollTop,scrollTop,scrollHeight:root.scrollHeight,clientHeight:root.clientHeight});conversationLastScrollTop=scrollTop}

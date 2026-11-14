@@ -48,6 +48,10 @@ describe("WebUI i18n", () => {
     expect(translate("Reconnecting to Codex…", "zh-CN")).toBe("正在重新连接 Codex…");
     expect(translate("Load more", "zh-CN")).toBe("加载更多");
     expect(translate("Load earlier messages ({count} turns)", "zh-CN", { count: 50 })).toBe("加载更早的消息（50 轮）");
+    expect(translate("Load all", "zh-CN")).toBe("加载全部");
+    expect(translate("Loading all messages… ({count} turns loaded)", "zh-CN", { count: 150 })).toBe("正在加载全部消息…（已加载 150 轮）");
+    expect(translate("All messages loaded ({count} turns)", "zh-CN", { count: 175 })).toBe("已加载全部消息（175 轮）");
+    expect(translate("Stop loading", "zh-CN")).toBe("停止加载");
     expect(translate("Could not load conversation history", "zh-CN")).toBe("无法加载对话历史");
     expect(translate("This task is currently running in another Codex app or CLI. Close it there, then try again.", "zh-CN")).toContain("另一个 Codex 应用或 CLI");
   });

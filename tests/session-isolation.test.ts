@@ -738,6 +738,126 @@ function approvalHistory(){
 }
 function emitApproval(tab:any,request:any){tab.emit({type:'codex/request',payload:request})}
 
+describe('load all conversation history',()=>{
+  for(const transport of ['ws','sse']){
+    test(`${transport} loads every remaining page in order without replacing output or moving the reading position`,async()=>{
+      let releaseFirst!:(result:any)=>void,releaseLast!:(result:any)=>void;
+      const firstGate=new Promise<any>(resolve=>{releaseFirst=resolve}),lastGate=new Promise<any>(resolve=>{releaseLast=resolve});
+      const tab=await createTab(transport,'load-all-thread',payload=>{
+        if(payload.method!=='thread/turns/list')return historyRpcResult(payload);
+        if(!payload.params.cursor)return rpcReply(payload,{data:historyPage(4,6),nextCursor:'older-4'});
+        return (payload.params.cursor==='older-4'?firstGate:lastGate).then(result=>rpcReply(payload,result));
+      });
+      try{
+        await tab.api.openThread('load-all-thread');await flushUi();
+        const root=tab.document.querySelector('#conversation'),original=tab.document.querySelector('.assistant-turn[data-turn-id="history-5"]');
+        root.scrollTop=180;root.getBoundingClientRect=()=>({top:0});
+        const anchor=tab.document.querySelector('.user-turn[data-turn-id="history-4"]');
+        anchor.getBoundingClientRect=()=>({top:20+(4-Number(tab.api.state.active.turns[0].id.split('-')[1]))*200,bottom:60});
+        const all=tab.document.querySelector('.load-all');expect(all.textContent).toBe('Load all');all.click();all.click();await flushUi();
+        expect(tab.api.state.followConversationOutput).toBe(false);
+        expect(tab.calls.filter(call=>call.method==='thread/turns/list').map(call=>call.params.cursor)).toEqual([undefined,'older-4']);
+        expect(root.querySelector('.conversation-history-control').textContent).toContain('2 turns loaded');
+        releaseFirst({data:[historyTurn(4),...historyPage(2,4)],nextCursor:'older-2'});await flushUi();
+        expect(root.querySelector('.conversation-history-control').textContent).toContain('4 turns loaded');
+        expect(tab.calls.filter(call=>call.method==='thread/turns/list').map(call=>call.params.cursor)).toEqual([undefined,'older-4','older-2']);
+        expect(original.isConnected).toBe(true);
+        releaseLast({data:historyPage(0,2),nextCursor:null});await flushUi();
+        expect(tab.api.state.active.turns.map((turn:any)=>turn.id)).toEqual(Array.from({length:6},(_,i)=>`history-${i}`));
+        expect(tab.document.querySelectorAll('.user-turn')).toHaveLength(6);expect(original.isConnected).toBe(true);
+        expect(root.scrollTop).toBe(980);expect(root.querySelector('.conversation-history-control')).toBeNull();
+        expect(tab.document.querySelector('#toast').textContent).toBe('All messages loaded (6 turns)');
+        expect(tab.api.state.history.loadingAll).toBe(false);
+        expect(tab.calls.filter(call=>call.method==='thread/turns/list').every(call=>call.params.limit===50)).toBe(true);
+      }finally{releaseFirst?.({data:[]});releaseLast?.({data:[]});await flushUi();tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} can stop after the current page and resume from the remaining cursor`,async()=>{
+      let releasePage!:(result:any)=>void;
+      const pageGate=new Promise<any>(resolve=>{releasePage=resolve});
+      const tab=await createTab(transport,'stop-loading-thread',payload=>{
+        if(payload.method!=='thread/turns/list')return historyRpcResult(payload);
+        if(!payload.params.cursor)return rpcReply(payload,{data:historyPage(5,6),nextCursor:'older-5'});
+        if(payload.params.cursor==='older-5')return pageGate.then(result=>rpcReply(payload,result));
+        return rpcReply(payload,{data:historyPage(0,3),nextCursor:null});
+      });
+      try{
+        await tab.api.openThread('stop-loading-thread');tab.document.querySelector('.load-all').click();await flushUi();
+        tab.document.querySelector('.stop-loading-history').click();
+        expect(tab.document.querySelector('.load-all').disabled).toBe(true);
+        releasePage({data:historyPage(3,5),nextCursor:'older-3'});await flushUi();
+        expect(tab.api.state.active.turns).toHaveLength(3);expect(tab.api.state.history.loadingAll).toBe(false);
+        expect(tab.calls.some(call=>call.params?.cursor==='older-3')).toBe(false);
+        expect(tab.document.querySelector('.load-all').disabled).toBe(false);
+        tab.document.querySelector('.load-all').click();await flushUi();
+        expect(tab.api.state.active.turns).toHaveLength(6);expect(tab.api.state.active.turns[0].id).toBe('history-0');
+        expect(tab.calls.filter(call=>call.method==='thread/turns/list').map(call=>call.params.cursor)).toEqual([undefined,'older-5','older-3']);
+        expect(tab.document.querySelector('.conversation-history-control')).toBeNull();
+      }finally{releasePage?.({data:[]});await flushUi();tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} stops on a failed page, keeps loaded content, and retries from the failed cursor`,async()=>{
+      let failures=0;
+      const tab=await createTab(transport,'all-history-error',payload=>{
+        if(payload.method!=='thread/turns/list')return historyRpcResult(payload);
+        if(!payload.params.cursor)return rpcReply(payload,{data:historyPage(4,6),nextCursor:'older-4'});
+        if(payload.params.cursor==='older-4')return rpcReply(payload,{data:historyPage(2,4),nextCursor:'older-2'});
+        if(failures++===0)return {type:'rpc/error',id:payload.id,error:'History request failed'};
+        return rpcReply(payload,{data:historyPage(0,2),nextCursor:null});
+      });
+      try{
+        await tab.api.openThread('all-history-error');const original=tab.document.querySelector('.assistant-turn');
+        tab.document.querySelector('.load-all').click();await flushUi();
+        expect(tab.api.state.active.turns).toHaveLength(4);expect(original.isConnected).toBe(true);
+        expect(tab.api.state.history.cursor).toBe('older-2');expect(tab.api.state.history.loadingAll).toBe(false);
+        expect(tab.document.querySelector('.conversation-history-control').textContent).toContain('Could not load earlier messages');
+        expect(tab.document.querySelector('.load-all').disabled).toBe(false);
+        tab.document.querySelector('.load-all').click();await flushUi();
+        expect(tab.api.state.active.turns).toHaveLength(6);expect(original.isConnected).toBe(true);
+        expect(tab.calls.filter(call=>call.method==='thread/turns/list').map(call=>call.params.cursor)).toEqual([undefined,'older-4','older-2','older-2']);
+        expect(tab.document.querySelector('.conversation-history-control')).toBeNull();
+      }finally{tab.dom.window.close()}
+    },30000);
+
+    for(const destination of ['another conversation','a new chat'])test(`${transport} stops loading after switching to ${destination}`,async()=>{
+      let releasePage!:(result:any)=>void;
+      const pageGate=new Promise<any>(resolve=>{releasePage=resolve});
+      const tab=await createTab(transport,'old-history-thread',payload=>{
+        if(payload.method!=='thread/turns/list')return historyRpcResult(payload);
+        if(payload.params.threadId!=='old-history-thread')return rpcReply(payload,{data:historyPage(100,101),nextCursor:null});
+        if(!payload.params.cursor)return rpcReply(payload,{data:historyPage(4,6),nextCursor:'older-4'});
+        return pageGate.then(result=>rpcReply(payload,result));
+      });
+      try{
+        await tab.api.openThread('old-history-thread');tab.document.querySelector('.load-all').click();await flushUi();
+        const oldHistory=tab.api.state.history;
+        if(destination==='another conversation')await tab.api.openThread('new-history-thread');else tab.api.startNewTask();
+        releasePage({data:historyPage(2,4),nextCursor:'older-2'});await flushUi();
+        expect(oldHistory.loadingAll).toBe(false);expect(tab.calls.some(call=>call.params?.cursor==='older-2')).toBe(false);
+        expect(tab.document.querySelector('#conversation').textContent).not.toContain('Question 2');
+        expect(tab.document.querySelector('.stop-loading-history')).toBeNull();
+        expect(tab.document.querySelector('#toast').textContent).not.toContain('All messages loaded');
+        if(destination==='another conversation')expect(tab.api.state.active.turns.map((turn:any)=>turn.id)).toEqual(['history-100']);
+        else expect(tab.api.state.active).toBeNull();
+      }finally{releasePage?.({data:[]});await flushUi();tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} stops if a history cursor repeats instead of requesting pages forever`,async()=>{
+      const tab=await createTab(transport,'repeated-history-cursor',payload=>{
+        if(payload.method!=='thread/turns/list')return historyRpcResult(payload);
+        return rpcReply(payload,{data:payload.params.cursor?historyPage(2,4):historyPage(4,6),nextCursor:'same-cursor'});
+      });
+      try{
+        await tab.api.openThread('repeated-history-cursor');tab.document.querySelector('.load-all').click();await flushUi();
+        expect(tab.calls.filter(call=>call.method==='thread/turns/list')).toHaveLength(2);
+        expect(tab.api.state.active.turns).toHaveLength(4);expect(tab.api.state.history.loadingAll).toBe(false);
+        expect(tab.document.querySelector('.conversation-history-control').textContent).toContain('Could not load earlier messages');
+        expect(tab.document.querySelector('.load-all').disabled).toBe(false);
+      }finally{tab.dom.window.close()}
+    },30000);
+  }
+});
+
 describe('approval recovery after refresh',()=>{
   for(const transport of ['ws','sse']){
     test(`${transport} keeps replayed approvals before startup restores the conversation and submits the original request`,async()=>{

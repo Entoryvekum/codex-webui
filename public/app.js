@@ -313,7 +313,7 @@ function renderThreads(){
   if(state.connected&&!threadListLoading&&(threadListCursor||threadListError)){const more=document.createElement('button');more.type='button';more.className='thread-load-more';more.textContent=t(threadListError?'Try again':'Load more');more.onclick=()=>void(threadListError&&threadListPages===0?reloadThreadList(threadListQuery):loadMoreThreads());list.append(more)}
 }
 function createConversationHistory(threadId,initialCursor=null){
-  return {threadId,initialCursor,cursor:null,initialized:false,metadataLoaded:false,loading:false,error:''};
+  return {threadId,initialCursor,cursor:null,initialized:false,metadataLoaded:false,loading:false,loadingAll:false,error:''};
 }
 function activateConversation(thread,history){
   resetActiveThreadSync();setActiveTurnId('');state.active={...thread,turns:[]};state.history=history;
@@ -331,9 +331,15 @@ function renderConversationHistoryControl(){
   const control=document.createElement('div');control.className='conversation-history-control';control.setAttribute('role','status');
   if(!history.initialized&&!root.querySelector('.turn'))control.classList.add('initial');
   if(history.error){const message=document.createElement('span');message.textContent=t(history.initialized?'Could not load earlier messages':'Could not load conversation history');control.append(message)}
-  if(history.loading&&!history.initialized){control.textContent=t('Loading conversation…')}
+  if(history.loadingAll){
+    const progress=document.createElement('span');progress.textContent=t('Loading all messages… ({count} turns loaded)',{count:state.active.turns.length});
+    const stop=document.createElement('button');stop.type='button';stop.className='history-action stop-loading-history';stop.textContent=t('Stop loading');
+    stop.onclick=()=>{if(state.history!==history)return;history.loadingAll=false;renderConversationHistoryControl()};
+    control.append(progress,stop);
+  }
+  else if(history.loading&&!history.initialized){control.textContent=t('Loading conversation…')}
   else{
-    const button=document.createElement('button');button.type='button';button.className='load-older';button.disabled=history.loading;
+    const button=document.createElement('button');button.type='button';button.className='history-action load-older';button.disabled=history.loading;
     button.textContent=t(history.loading?'Loading earlier messages…':history.error?'Try again':'Load earlier messages ({count} turns)',{count:DEFAULT_TURN_PAGE_SIZE});
     button.onclick=()=>{
       if(state.history!==history)return;
@@ -341,6 +347,10 @@ function renderConversationHistoryControl(){
       else void loadConversationPage(history,!history.initialized);
     };
     control.append(button);
+    if(history.initialized&&history.cursor){
+      const all=document.createElement('button');all.type='button';all.className='history-action load-all';all.textContent=t('Load all');all.disabled=history.loading;
+      all.onclick=()=>void loadAllConversationHistory(history);control.append(all);
+    }
   }
   root.prepend(control);
 }
@@ -395,6 +405,24 @@ async function loadConversationPage(history,initial=false){
     return false;
   }finally{
     if(state.history===history){history.loading=false;renderConversationHistoryControl();if(history.initialized&&!$('#conversation').children.length)showEmpty();renderPendingServerRequests()}
+  }
+}
+async function loadAllConversationHistory(history){
+  if(state.history!==history||history.loading||history.loadingAll||!history.initialized||!history.cursor)return;
+  history.loadingAll=true;renderConversationHistoryControl();
+  const cursors=new Set();
+  try{
+    // Keep normal page sizes and viewport anchoring. Stopping or switching
+    // conversations lets the current request finish without fetching more.
+    while(state.history===history&&history.loadingAll&&history.cursor){
+      if(cursors.has(history.cursor)){history.error=t('Could not load earlier messages');break}
+      cursors.add(history.cursor);
+      if(!await loadConversationPage(history))break;
+    }
+    if(state.history===history&&!history.cursor&&!history.error)toast(t('All messages loaded ({count} turns)',{count:state.active.turns.length}));
+  }finally{
+    history.loadingAll=false;
+    if(state.history===history)renderConversationHistoryControl();
   }
 }
 async function openThread(id,fallbackSummary=null){

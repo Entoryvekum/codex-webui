@@ -1520,7 +1520,8 @@ svg {
 .message-text .katex {
   font-size: 1.05em;
 }
-.load-older {
+.load-older,
+.history-action {
   display: block;
   margin: 0 auto 22px;
   padding: 7px 12px;
@@ -1529,7 +1530,8 @@ svg {
   color: var(--muted);
   background: #202020;
 }
-.load-older:hover {
+.load-older:hover,
+.history-action:hover {
   background: #292929;
   color: var(--text);
 }
@@ -1548,10 +1550,10 @@ svg {
 .conversation-history-control.initial {
   margin-top: 25vh;
 }
-.conversation-history-control .load-older {
+.conversation-history-control .history-action {
   margin: 0;
 }
-.conversation-history-control .load-older:disabled {
+.conversation-history-control .history-action:disabled {
   cursor: wait;
   opacity: .65;
 }
@@ -2786,7 +2788,7 @@ body {
 .activity-item.error,.activity-item.error .activity-motion {
   color: var(--danger);
 }
-.file-change-head,.load-older:hover {
+.file-change-head,.load-older:hover,.history-action:hover {
   background: var(--app-hover);
 }
 .activity-output {
@@ -2996,7 +2998,8 @@ body {
   height: 12px;
   min-width: 12px;
 }
-.load-older {
+.load-older,
+.history-action {
   background: var(--app-fog);
   color: var(--app-text-secondary);
 }

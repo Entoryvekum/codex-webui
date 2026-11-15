@@ -356,9 +356,14 @@ function renderConversationHistoryControl(){
 }
 function mergeTurnUserMessages(turn,previous){
   // Partial snapshots may omit confirmed inputs, but must not erase them.
-  const ids=new Set((turn.items||[]).map(item=>item.id));
-  const missing=(previous?.items||[]).filter(item=>item.type==='userMessage'&&!ids.has(item.id));
-  return missing.length?{...turn,items:[...missing,...(turn.items||[])]}:turn;
+  const users=new Map((previous?.items||[]).filter(item=>item.type==='userMessage').map(item=>[item.id,item]));
+  let changed=false;
+  const items=(turn.items||[]).map(item=>{
+    const restored=users.get(item.id);users.delete(item.id);
+    if(item.type==='userMessage'&&!item.content?.length&&restored?.content?.length){changed=true;return {...restored,...item,content:restored.content}}
+    return item;
+  });
+  return changed||users.size?{...turn,items:[...users.values(),...items]}:turn;
 }
 function insertConversationHistory(page){
   const root=$('#conversation'),current=state.active.turns||[],currentById=new Map(current.map(turn=>[turn.id,turn]));
@@ -374,7 +379,10 @@ function insertConversationHistory(page){
     if(currentById.has(turn.id)||firstNodes.has(turn.id)){
       // Live events can create the timeline before history restores its prompt.
       // Hydrate missing user bubbles without replacing newer output or edits.
-      for(const item of turn.items||[])if(item.type==='userMessage'&&!state.items.get(item.id)?.isConnected)upsertItem(item,turn.id,root,false);
+      for(const item of turn.items||[])if(item.type==='userMessage'){
+        const message=state.items.get(item.id);
+        if(!message?.isConnected||!message.querySelector('.user-message')?.textContent)upsertItem(item,turn.id,root,false);
+      }
       continue;
     }
     renderTurn(turn,root);
@@ -827,7 +835,22 @@ async function latestThreadTurn(threadId){
   // Rollout files may end mid-command after a process exits. Consult Codex's
   // current turn status before using a file snapshot as live output.
   if(latest.status==='inProgress'){
-    try{const live=await rpc('host/thread/live',{threadId});if(live?.active&&live.turn?.id===latest.id)return live.turn}catch{}
+    try{
+      const live=await rpc('host/thread/live',{threadId});
+      if(live?.active&&live.turn?.id===latest.id){
+        const cached=state.active?.id===threadId?state.active.turns?.find(turn=>turn.id===latest.id):null;
+        const hasUserMessage=turn=>(turn?.items||[]).some(item=>item.type==='userMessage'&&item.content?.length);
+        // A turn first discovered by polling may be newer than the opened page.
+        // Recover its inputs once, preserving the fresher live output.
+        if(!hasUserMessage(live.turn)&&!hasUserMessage(cached)){
+          try{
+            const result=await rpc('thread/turns/list',{...params,itemsView:'full'}),full=result.data?.find(turn=>turn.id===latest.id);
+            if(full)return mergeTurnUserMessages(live.turn,full);
+          }catch{}
+        }
+        return live.turn;
+      }
+    }catch{}
   }
   try{
     const result=await rpc('thread/turns/list',{...params,itemsView:'full'});

@@ -155,6 +155,21 @@ export function applyRolloutEvent(state, event) {
     return state;
   }
   if (!state.turn) return state;
+  if (event.type === "event_msg" && payload.type === "item_completed" && payload.item?.type === "UserMessage") {
+    if (payload.turn_id !== state.turn.id) return state;
+    const item = payload.item;
+    if (typeof item.id === "string" && item.id && Array.isArray(item.content)) {
+      // Keep the native ID so live snapshots and paginated history share one bubble.
+      upsertItem(state, {
+        id: item.id,
+        type: "userMessage",
+        ...(typeof item.client_id === "string" ? { clientId: item.client_id } : {}),
+        content: item.content,
+        status: "completed",
+      });
+    }
+    return state;
+  }
   if (event.type === "event_msg" && payload.type === "task_complete" && payload.turn_id === state.turn.id) {
     state.active = false;
     state.turn.status = payload.error ? "failed" : "completed";

@@ -7,6 +7,33 @@ import { LiveSessionStore, parseRollout } from "../live-session-service.js";
 const line = (type: string, payload: any, timestamp = "2026-08-11T06:26:25.000Z") => JSON.stringify({ timestamp, type, payload }) + "\n";
 
 describe("Desktop-style live session reader", () => {
+  test("restores the opening prompt from canonical UserMessage records", () => {
+    const content = [{ type: "text", text: "Inspect the loading path.", text_elements: [] }, { type: "image", url: "https://example.test/input.png" }];
+    const state = parseRollout(
+      line("event_msg", { type: "task_started", turn_id: "canonical-turn", started_at: 10 })
+      + line("response_item", { type: "message", id: "msg-prompt", role: "user", content: [{ type: "input_text", text: "Inspect the loading path." }] })
+      + line("event_msg", { type: "item_completed", turn_id: "canonical-turn", item: { type: "UserMessage", id: "canonical-user", client_id: "client-prompt", content } })
+      + line("response_item", { type: "message", id: "canonical-response", role: "assistant", phase: "commentary", content: [{ type: "output_text", text: "Inspecting the loading path." }] }),
+    );
+    expect(state.active).toBe(true);
+    expect(state.turn.items.map((item: any) => item.type)).toEqual(["userMessage", "agentMessage"]);
+    expect(state.turn.items[0]).toMatchObject({ id: "canonical-user", clientId: "client-prompt", content });
+  });
+
+  test("keeps canonical user IDs stable across incremental reads and ignores other turns", () => {
+    const directory = mkdtempSync(join(tmpdir(), "codex-live-session-"));
+    const path = join(directory, "rollout.jsonl"), store = new LiveSessionStore();
+    const prompt = { type: "item_completed", turn_id: "canonical-turn", item: { type: "UserMessage", id: "canonical-user", content: [{ type: "text", text: "Opening prompt." }] } };
+    try {
+      writeFileSync(path, line("event_msg", { type: "task_started", turn_id: "canonical-turn" }) + line("event_msg", prompt));
+      expect(store.read(path).turn.items).toHaveLength(1);
+      appendFileSync(path, line("event_msg", prompt) + line("event_msg", { ...prompt, turn_id: "old-turn", item: { ...prompt.item, id: "foreign-user" } }));
+      expect(store.read(path).turn.items.map((item: any) => item.id)).toEqual(["canonical-user"]);
+      appendFileSync(path, line("event_msg", { type: "task_started", turn_id: "new-turn" }) + line("event_msg", prompt));
+      expect(store.read(path).turn.items).toHaveLength(0);
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
+
   test("reconstructs an active CLI command and its available output", () => {
     const input = [
       line("event_msg", { type: "task_started", turn_id: "turn-1", started_at: 10 }),

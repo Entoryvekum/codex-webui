@@ -491,7 +491,75 @@ describe('conversation history pagination',()=>{
 });
 
 describe('user message recovery after switching',()=>{
-  for(const transport of ['ws','sse'])for(const source of ['streamed output','partial snapshot','tool event']){
+  for(const transport of ['ws','sse'])test(`${transport} hydrates the prompt of a running turn absent from the opened history page`,async()=>{
+    let fullReads=0;
+    const previous={...historyTurn(0),durationMs:490000},current={...historyTurn(1),status:'inProgress'};
+    const tab=await createTab(transport,'late-turn-thread',payload=>{
+      if(payload.method==='thread/turns/list'){
+        if(payload.params.limit===50)return rpcReply(payload,{data:[previous],nextCursor:null});
+        if(payload.params.itemsView==='notLoaded')return rpcReply(payload,{data:[{id:current.id,status:'inProgress',itemsView:'notLoaded',items:[]}],nextCursor:null});
+        fullReads++;return rpcReply(payload,{data:[current],nextCursor:null});
+      }
+      if(payload.method==='host/thread/live')return rpcReply(payload,{active:true,turn:{...current,items:[{...current.items[1],phase:'commentary',text:'Newer running response.'}]}});
+      return historyRpcResult(payload);
+    });
+    try{
+      await tab.api.openThread('late-turn-thread');await tab.api.openThread('other-thread');await tab.api.openThread('late-turn-thread');
+      await tab.api.syncActiveThread();await flushUi();
+      expect(tab.document.querySelector('.user-turn[data-turn-id="history-1"] .user-message')?.textContent).toBe('Question 1');
+      expect(tab.api.state.items.get('answer-1').textContent).toContain('Newer running response.');
+      expect(fullReads).toBe(1);
+      const bubble=tab.document.querySelector('.user-turn[data-turn-id="history-1"]');
+      await tab.api.syncActiveThread();await flushUi();
+      expect(fullReads).toBe(1);expect(tab.document.querySelectorAll('.user-turn[data-turn-id="history-1"]')).toHaveLength(1);
+      expect(tab.document.querySelector('.user-turn[data-turn-id="history-1"]')).toBe(bubble);
+      expect([...tab.document.querySelectorAll('#conversation > .turn')].map((node:any)=>`${node.dataset.turnId}:${node.classList.contains('user-turn')?'user':'assistant'}`)).toEqual(['history-0:user','history-0:assistant','history-1:user','history-1:assistant']);
+      expect(tab.calls.filter(call=>call.method==='thread/turns/list'&&call.params.itemsView==='full'&&call.params.limit===1)[0].params).toEqual({threadId:'late-turn-thread',limit:1,sortDirection:'desc',itemsView:'full'});
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  for(const transport of ['ws','sse'])test(`${transport} restores a native live prompt without rereading full history`,async()=>{
+    const current={...historyTurn(1),status:'inProgress'};
+    const tab=await createTab(transport,'native-prompt-thread',payload=>{
+      if(payload.method==='thread/turns/list'){
+        if(payload.params.limit===50)return rpcReply(payload,{data:[historyTurn(0)],nextCursor:null});
+        expect(payload.params.itemsView).toBe('notLoaded');return rpcReply(payload,{data:[{id:current.id,status:'inProgress',items:[]}],nextCursor:null});
+      }
+      if(payload.method==='host/thread/live')return rpcReply(payload,{active:true,turn:current});
+      return historyRpcResult(payload);
+    });
+    try{
+      await tab.api.openThread('native-prompt-thread');await tab.api.syncActiveThread();await tab.api.syncActiveThread();
+      expect(tab.document.querySelector('.user-turn[data-turn-id="history-1"] .user-message').textContent).toBe('Question 1');
+      expect(tab.document.querySelectorAll('.user-turn[data-turn-id="history-1"]')).toHaveLength(1);
+      expect(tab.calls.filter(call=>call.method==='thread/turns/list'&&call.params.limit===1).every(call=>call.params.itemsView==='notLoaded')).toBe(true);
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  for(const transport of ['ws','sse'])test(`${transport} keeps live output on prompt read failures and rejects a different turn's prompt`,async()=>{
+    const current={...historyTurn(1),status:'inProgress'};let attempts=0;
+    const tab=await createTab(transport,'retry-prompt-thread',payload=>{
+      if(payload.method==='thread/turns/list'){
+        if(payload.params.limit===50)return rpcReply(payload,{data:[historyTurn(0)],nextCursor:null});
+        if(payload.params.itemsView==='notLoaded')return rpcReply(payload,{data:[{id:current.id,status:'inProgress',items:[]}],nextCursor:null});
+        if(attempts++===0)return {type:'rpc/error',id:payload.id,error:'Prompt read failed'};
+        return rpcReply(payload,{data:[attempts===2?historyTurn(99):current],nextCursor:null});
+      }
+      if(payload.method==='host/thread/live')return rpcReply(payload,{active:true,turn:{...current,items:[{...current.items[1],text:'Live output must remain visible.'}]}});
+      return historyRpcResult(payload);
+    });
+    try{
+      await tab.api.openThread('retry-prompt-thread');await tab.api.syncActiveThread();
+      expect(tab.api.state.items.get('answer-1').textContent).toContain('Live output must remain visible.');
+      expect(tab.document.querySelector('#sendButton').dataset.turnId).toBe(current.id);
+      await tab.api.syncActiveThread();expect(tab.document.querySelector('#conversation').textContent).not.toContain('Question 99');
+      await tab.api.syncActiveThread();
+      expect(tab.document.querySelector('.user-turn[data-turn-id="history-1"] .user-message').textContent).toBe('Question 1');
+      expect(tab.document.querySelectorAll('.user-turn[data-turn-id="history-1"]')).toHaveLength(1);expect(attempts).toBe(3);
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  for(const transport of ['ws','sse'])for(const source of ['streamed output','partial snapshot','empty prompt snapshot','tool event']){
     test(`${transport} restores the opening bubble when ${source} arrives before history`,async()=>{
       let delayed=false,releasePage!:(result:any)=>void;
       const gate=new Promise<any>(resolve=>{releasePage=resolve});
@@ -509,10 +577,10 @@ describe('user message recovery after switching',()=>{
         await tab.api.openThread('other-thread');delayed=true;
         const reopening=tab.api.openThread('bubble-thread');await flushUi();
         if(source==='streamed output')tab.api.notify('item/agentMessage/delta',{threadId:'bubble-thread',turnId:turn.id,itemId:'answer-1',delta:'Newer live output.'});
-        else if(source==='partial snapshot')tab.api.syncTurnSnapshot({...turn,items:[{...turn.items[1],text:'Newer live output.'}]});
+        else if(source==='partial snapshot'||source==='empty prompt snapshot')tab.api.syncTurnSnapshot({...turn,items:[...(source==='empty prompt snapshot'?[{...turn.items[0],content:[]}]:[]),{...turn.items[1],text:'Newer live output.'}]});
         else tab.api.notify('item/started',{threadId:'bubble-thread',turnId:turn.id,item:{id:'live-command',type:'commandExecution',command:'pwd',status:'inProgress'}});
         const live=source==='tool event'?tab.document.querySelector('.command-activity'):tab.api.state.items.get('answer-1');
-        expect(live).not.toBeNull();expect(tab.document.querySelector('.user-message')).toBeNull();
+        expect(live).not.toBeNull();expect(tab.document.querySelector('.user-message')?.textContent||'').toBe('');
         releasePage(page);expect(await reopening).toBe(true);await flushUi();
         expect(tab.document.querySelectorAll('.user-turn')).toHaveLength(1);
         expect(tab.document.querySelector('.user-message').textContent).toBe('Question 1');
@@ -645,13 +713,14 @@ describe('terminal turn reconciliation',()=>{
       }finally{tab.dom.window.close()}
     },30000);
 
-    test(`${transport} still streams a matching active CLI turn after a lightweight status read`,async()=>{
+    test(`${transport} still streams a matching active CLI turn with a cached prompt after a lightweight status read`,async()=>{
       const tab=await createTab(transport,'real-active-thread',payload=>{
         if(payload.method==='thread/turns/list')return rpcReply(payload,{data:[{id:'dangling-turn',status:'inProgress',items:[]}],nextCursor:null});
         if(payload.method==='host/thread/live')return rpcReply(payload,{active:true,turn:{id:'dangling-turn',status:'inProgress',items:[{id:'dangling-command',type:'commandExecution',command:'python3 worker.py',status:'inProgress',aggregatedOutput:'Live output.'}]}});
         return historyRpcResult(payload);
       });
       try{
+        tab.api.syncTurnSnapshot({id:'dangling-turn',status:'inProgress',items:[{id:'known-prompt',type:'userMessage',content:[{type:'text',text:'Run the worker.'}]}]});
         startDanglingCommand(tab,'real-active-thread');await tab.api.syncActiveThread();
         expect(tab.calls.filter(call=>call.method==='thread/turns/list').map(call=>call.params.itemsView)).toEqual(['notLoaded']);
         expect(tab.calls.filter(call=>call.method==='host/thread/live')).toHaveLength(1);

@@ -109,6 +109,71 @@ describe('same-project session isolation',()=>{
 
 async function flushUi(){for(let i=0;i<60;i++)await Promise.resolve()}
 
+describe('copy assistant responses',()=>{
+  test('copies the selected response Markdown beside Fork while another turn is running',async()=>{
+    const tab=await createTab('ws','copy-thread'),copied:string[]=[];
+    Object.defineProperty(tab.dom.window.navigator,'clipboard',{value:{writeText:async(text:string)=>{copied.push(text)}}});
+    try{
+      const markdown='# Result\n\nUse **Markdown** and `code`.\n\n```js\nconst value = 42;\n```';
+      const turn={id:'copy-turn',status:'completed',items:[
+        {id:'copy-user',type:'userMessage',content:[{type:'text',text:'Private user question.'}]},
+        {id:'copy-commentary',type:'agentMessage',phase:'commentary',text:'Intermediate commentary.'},
+        {id:'copy-reasoning',type:'reasoning',summary:['Internal reasoning.'],status:'completed'},
+        {id:'copy-tool',type:'commandExecution',command:'pwd',aggregatedOutput:'Tool output.',status:'completed'},
+        {id:'copy-answer',type:'agentMessage',phase:'final_answer',text:markdown+'\n\n<oai-mem-citation>Internal citation.</oai-mem-citation>'},
+      ]};
+      tab.api.syncTurnSnapshot(turn);tab.api.syncTurnSnapshot(turn);
+      const response=tab.document.querySelector('[data-local-conversation-final-assistant]'),copy=response.querySelector('[aria-label="Copy"]');
+      expect([...response.querySelectorAll('.message-action-button')].map((button:any)=>button.title)).toEqual(['Fork','Copy']);
+      expect(copy.querySelector('svg')).not.toBeNull();
+      expect(tab.document.querySelector('.assistant-commentary .message-actions')).toBeNull();
+      tab.api.syncTurnSnapshot({id:'another-turn',status:'inProgress',items:[]});
+      expect(response.querySelector('[aria-label="Fork"]').disabled).toBe(true);expect(copy.disabled).toBe(false);
+      copy.click();copy.click();tab.api.syncTurnSnapshot({id:'another-turn',status:'inProgress',items:[]});
+      expect(copy.getAttribute('aria-busy')).toBe('true');await flushUi();
+      expect(copied).toEqual([markdown]);expect(copy.getAttribute('aria-busy')).toBeNull();expect(copy.disabled).toBe(false);
+      expect(tab.document.querySelector('#toast').textContent).toBe('Response copied');
+      tab.api.notify('item/completed',{threadId:'copy-thread',turnId:'copy-turn',item:{id:'copy-answer',type:'agentMessage',phase:'final_answer',text:'Updated **response**.'}});
+      copy.click();await flushUi();expect(copied).toEqual([markdown,'Updated **response**.']);
+      expect(response.querySelectorAll('.message-action-button')).toHaveLength(2);expect(tab.calls).toHaveLength(0);
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  test('copies without the Clipboard API and restores focus and the reader selection',async()=>{
+    const tab=await createTab('ws','fallback-copy-thread'),copied:string[]=[];
+    try{
+      const markdown='Keep **this selection** and the original Markdown.';
+      tab.api.syncTurnSnapshot({id:'fallback-copy-turn',status:'completed',items:[{id:'fallback-answer',type:'agentMessage',text:markdown}]});
+      const copy=tab.document.querySelector('[aria-label="Copy"]');copy.focus();
+      const range=tab.document.createRange();range.selectNodeContents(tab.document.querySelector('.message-text strong'));
+      const selection=tab.dom.window.getSelection();selection.removeAllRanges();selection.addRange(range);expect(selection.toString()).toBe('this selection');
+      let buffer:any;
+      tab.document.execCommand=(command:string)=>{expect(command).toBe('copy');buffer=tab.document.activeElement;copied.push(buffer.value);return true};
+      copy.click();await flushUi();
+      expect(copied).toEqual([markdown]);expect(buffer.isConnected).toBe(false);expect(tab.document.activeElement).toBe(copy);
+      expect(selection.toString()).toBe('this selection');expect(tab.document.querySelector('textarea[aria-hidden="true"]')).toBeNull();
+      expect(tab.document.querySelector('#toast').textContent).toBe('Response copied');
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  test('reports clipboard failures and allows retry without changing the response or composer',async()=>{
+    const tab=await createTab('ws','failed-copy-thread');let attempts=0,allowCopy=false;
+    Object.defineProperty(tab.dom.window.navigator,'clipboard',{value:{writeText:async()=>{attempts++;throw new Error('Clipboard denied')}}});
+    try{
+      tab.api.syncTurnSnapshot({id:'failed-copy-turn',status:'completed',items:[{id:'failed-copy-answer',type:'agentMessage',text:'Keep this **response**.'}]});
+      const copy=tab.document.querySelector('[aria-label="Copy"]'),prompt=tab.document.querySelector('#prompt');prompt.value='Unsent draft.';
+      tab.document.execCommand=()=>allowCopy;
+      copy.click();await flushUi();
+      expect(tab.document.querySelector('#toast').textContent).toBe('Could not copy this response');expect(copy.disabled).toBe(false);
+      expect(prompt.value).toBe('Unsent draft.');expect(tab.document.querySelector('.message-text').textContent).toContain('Keep this response.');
+      expect(tab.document.querySelector('textarea[aria-hidden="true"]')).toBeNull();
+      allowCopy=true;copy.click();await flushUi();
+      expect(attempts).toBe(2);expect(tab.document.querySelector('#toast').textContent).toBe('Response copied');expect(copy.disabled).toBe(false);
+      expect(tab.document.querySelector('textarea[aria-hidden="true"]')).toBeNull();
+    }finally{tab.dom.window.close()}
+  },30000);
+});
+
 describe('lightweight resume before sending',()=>{
   for(const transport of ['ws','sse']){
     test(`${transport} resumes without history and preserves loaded turns before starting input`,async()=>{

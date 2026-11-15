@@ -528,11 +528,44 @@ function sideTaskStatus(item,threadId){const agent=item.agentsStates?.[threadId]
 function updateSideTasks(item){if(item.type==='collabAgentToolCall'){for(const threadId of item.receiverThreadIds||[]){const previous=state.sideTasks.get(threadId)||{};state.sideTasks.set(threadId,{...previous,threadId,prompt:item.prompt||previous.prompt||'',model:item.model||previous.model||'',reasoningEffort:item.reasoningEffort||previous.reasoningEffort||'',status:sideTaskStatus(item,threadId),message:item.agentsStates?.[threadId]?.message||previous.message||''})}}else if(item.type==='subAgentActivity'){const previous=state.sideTasks.get(item.agentThreadId)||{};state.sideTasks.set(item.agentThreadId,{...previous,threadId:item.agentThreadId,agentPath:item.agentPath||previous.agentPath||'',status:sideTaskStatus(item,item.agentThreadId)})}renderSideTasks()}
 function renderSideTasks(){const list=$('#sideTaskList');if(!list)return;list.innerHTML='';for(const task of state.sideTasks.values()){const button=document.createElement('button');button.type='button';button.className='side-task-card';button.dataset.threadId=task.threadId;button.innerHTML=`${codexIcon('messageSquare')}<span class="side-task-copy"><strong>${escapeHtml(task.agentPath||task.model||'Side task')}</strong><small>${escapeHtml(task.message||task.prompt||task.threadId)}</small></span><span class="side-task-status ${escapeHtml(task.status||'running')}">${escapeHtml(task.status||'running')}</span>`;button.onclick=async()=>{button.disabled=true;button.setAttribute('aria-busy','true');await openThread(task.threadId,{id:task.threadId,name:task.agentPath||task.model||'Side task',preview:task.prompt||task.message||'',cwd:state.active?.cwd||state.config.defaultCwd,source:'local',sideTask:true});if(button.isConnected){button.disabled=false;button.removeAttribute('aria-busy')}};list.append(button)}if(!state.sideTasks.size)list.innerHTML='<div class="side-task-empty">Side tasks started by this chat will appear here.</div>';const summary=$('#summarySideTasks');if(summary)summary.textContent=state.sideTasks.size?`${state.sideTasks.size} side task${state.sideTasks.size===1?'':'s'}`:'No side tasks'}
 function messageActionButton(label,icon){const button=document.createElement('button');button.type='button';button.className='message-action-button';button.title=label;button.setAttribute('aria-label',label);button.innerHTML=codexIcon(icon);return button}
-function syncMessageActionAvailability(){const busy=Boolean(activeTurnId());for(const button of document.querySelectorAll('.message-action-button'))button.disabled=busy}
+function syncMessageActionAvailability(){const busy=Boolean(activeTurnId());for(const button of document.querySelectorAll('.message-action-button:not([data-copy-response])'))button.disabled=busy}
 function cancelUserMessageEdit(turn){turn.classList.remove('editing');turn.querySelector('.user-message-editor')?.remove();turn.querySelector('.message-action-button')?.focus()}
 function beginUserMessageEdit(turn){if(activeTurnId()||!state.active?.id)return;for(const other of document.querySelectorAll('.user-turn.editing'))cancelUserMessageEdit(other);const text=turn.querySelector('.user-message')?.textContent||'',form=document.createElement('form');form.className='user-message-editor';form.innerHTML='<textarea aria-label="Edit message" rows="1"></textarea><div class="user-message-editor-actions"><button type="button" class="user-message-edit-cancel">Cancel</button><button type="submit" class="user-message-edit-submit">Send</button></div>';const textarea=form.querySelector('textarea');textarea.value=text;const resize=()=>{textarea.style.height='auto';textarea.style.height=Math.min(260,textarea.scrollHeight)+'px'};textarea.oninput=resize;textarea.onkeydown=event=>{if(event.key==='Escape'){event.preventDefault();cancelUserMessageEdit(turn)}else if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();form.requestSubmit()}};form.querySelector('.user-message-edit-cancel').onclick=()=>cancelUserMessageEdit(turn);form.onsubmit=event=>{event.preventDefault();submitEditedUserMessage(turn,textarea.value.trim())};turn.append(form);turn.classList.add('editing');requestAnimationFrame(()=>{resize();textarea.focus();textarea.setSelectionRange(textarea.value.length,textarea.value.length)})}
 function renderUserMessageActions(turn,item,turnId){turn.dataset.turnId=turnId;turn.dataset.itemId=item.id;let actions=turn.querySelector('.message-actions');const persisted=!String(item.id).startsWith('local-')&&turnId!=='optimistic';if(!persisted){actions?.remove();return}if(!actions){actions=document.createElement('div');actions.className='message-actions user-message-actions';const edit=messageActionButton('Edit','pencil');edit.onclick=()=>beginUserMessageEdit(turn);actions.append(edit);turn.append(actions)}syncMessageActionAvailability()}
-function renderAssistantMessageActions(response,turnId,commentary){response.dataset.turnId=turnId;let actions=response.querySelector('.message-actions');if(commentary){actions?.remove();return}if(!actions){actions=document.createElement('div');actions.className='message-actions assistant-message-actions';const fork=messageActionButton('Fork','gitBranch');fork.onclick=()=>forkConversationAt(turnId,fork);actions.append(fork);response.append(actions)}syncMessageActionAvailability()}
+async function writeClipboardText(text){
+  if(navigator.clipboard?.writeText){try{await navigator.clipboard.writeText(text);return}catch{}}
+  // HTTP LAN access may not expose the Clipboard API. Preserve focus and the
+  // reader's selection while using the browser's legacy copy command.
+  const focused=document.activeElement,selection=document.getSelection(),ranges=[];
+  for(let index=0;index<(selection?.rangeCount||0);index++)ranges.push(selection.getRangeAt(index).cloneRange());
+  const buffer=document.createElement('textarea');buffer.value=text;buffer.readOnly=true;buffer.tabIndex=-1;buffer.setAttribute('aria-hidden','true');
+  buffer.style.cssText='position:fixed;top:0;left:0;opacity:0;pointer-events:none';document.body.append(buffer);
+  try{
+    buffer.focus({preventScroll:true});buffer.select();
+    if(!document.execCommand?.('copy'))throw new Error('Clipboard unavailable');
+  }finally{
+    buffer.remove();focused?.focus?.({preventScroll:true});
+    if(selection){selection.removeAllRanges();for(const range of ranges)selection.addRange(range)}
+  }
+}
+async function copyAssistantResponse(response,button){
+  if(button.getAttribute('aria-busy')==='true')return;
+  button.setAttribute('aria-busy','true');
+  try{await writeClipboardText(agentMessageText({text:response.querySelector('.message-text')?.dataset.raw||''}));toast(t('Response copied'))}
+  catch{toast(t('Could not copy this response'),4200)}
+  finally{button.removeAttribute('aria-busy')}
+}
+function renderAssistantMessageActions(response,turnId,commentary){
+  response.dataset.turnId=turnId;let actions=response.querySelector('.message-actions');
+  if(commentary){actions?.remove();return}
+  if(!actions){
+    actions=document.createElement('div');actions.className='message-actions assistant-message-actions';
+    const fork=messageActionButton('Fork','gitBranch');fork.onclick=()=>forkConversationAt(turnId,fork);
+    const copy=messageActionButton('Copy','copy');copy.dataset.copyResponse='';copy.onclick=()=>void copyAssistantResponse(response,copy);
+    actions.append(fork,copy);response.append(actions);
+  }
+  syncMessageActionAvailability();
+}
 function demoteFinalResponses(turnId,root=$('#conversation')){const timeline=state.turns.get(turnId)||root.querySelector(`[data-turn-id="${CSS.escape(String(turnId))}"]`),slot=timeline?.querySelector('.turn-final-slot'),stream=timeline?.querySelector('.turn-event-stream'),responses=slot?[...slot.querySelectorAll(':scope > [data-local-conversation-final-assistant]')]:[];if(!stream||!responses.length)return false;for(const response of responses){response.dataset.localConversationIntermediate='';response.classList.add('assistant-commentary');delete response.dataset.localConversationFinalAssistant;response.dataset.localConversationCommentary='';renderAssistantMessageActions(response,turnId,true);stream.append(response)}const turnState=reasoningTurnState(turnId),activeGroup=turnState?.groups.get(turnState.activeGroupId);if(activeGroup)activeGroup.settled=true;if(turnState)turnState.activeGroupId=null;return true}
 function timelineItemAlreadyRendered(item,turnId,element){if(element)return true;const id=String(item.id||'');if(!id)return false;if(item.type==='reasoning'&&reasoningTurnState(turnId)?.itemToGroup.has(id))return true;if(state.activityItems.get(turnId)?.has(id))return true;return Boolean(state.turns.get(turnId)?.querySelector(`[data-item-id="${CSS.escape(id)}"]`))}
 function prepareTimelineForItem(item,turnId,root,element){if(item.type==='userMessage'||timelineItemAlreadyRendered(item,turnId,element))return;demoteFinalResponses(turnId,root)}

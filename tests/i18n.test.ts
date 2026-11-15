@@ -52,6 +52,9 @@ describe("WebUI i18n", () => {
     expect(translate("Loading all messages… ({count} turns loaded)", "zh-CN", { count: 150 })).toBe("正在加载全部消息…（已加载 150 轮）");
     expect(translate("All messages loaded ({count} turns)", "zh-CN", { count: 175 })).toBe("已加载全部消息（175 轮）");
     expect(translate("Stop loading", "zh-CN")).toBe("停止加载");
+    expect(translate("Copy", "zh-CN")).toBe("复制");
+    expect(translate("Response copied", "zh-CN")).toBe("正文已复制");
+    expect(translate("Could not copy this response", "zh-CN")).toBe("无法复制正文");
     expect(translate("Could not load conversation history", "zh-CN")).toBe("无法加载对话历史");
     expect(translate("This task is currently running in another Codex app or CLI. Close it there, then try again.", "zh-CN")).toContain("另一个 Codex 应用或 CLI");
   });

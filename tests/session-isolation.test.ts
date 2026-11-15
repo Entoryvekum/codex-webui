@@ -548,8 +548,9 @@ describe('user message recovery after switching',()=>{
     try{
       await tab.api.openThread('missing-bubble-thread');await tab.api.syncActiveThread();
       const bubble=tab.api.state.items.get('user-1'),reasoning=tab.document.querySelector('[data-item-id="live-reasoning"]');
-      for(const missing of ['blank','detached','untracked']){
-        if(missing==='blank')bubble.querySelector('.user-message').textContent='';
+      for(const missing of ['misplaced','blank','detached','untracked']){
+        if(missing==='misplaced')tab.document.querySelector('#conversation').prepend(bubble);
+        else if(missing==='blank')bubble.querySelector('.user-message').textContent='';
         else{tab.api.state.items.get('user-1').remove();if(missing==='untracked')tab.api.state.items.delete('user-1')}
         await tab.api.syncActiveThread();
         expect(tab.document.querySelector('.user-turn[data-turn-id="history-1"] .user-message')?.textContent).toBe('Question 1');
@@ -604,6 +605,31 @@ describe('user message recovery after switching',()=>{
       expect(tab.document.querySelector('.user-turn[data-turn-id="history-1"] .user-message').textContent).toBe('Question 1');
       expect(tab.document.querySelectorAll('.user-turn[data-turn-id="history-1"]')).toHaveLength(1);
       expect(tab.calls.filter(call=>call.method==='thread/turns/list'&&call.params.limit===1).every(call=>call.params.itemsView==='notLoaded')).toBe(true);
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  for(const transport of ['ws','sse'])test(`${transport} repairs the opening prompt without moving an accepted steering bubble`,async()=>{
+    const tab=await createTab(transport,'steering-placement',payload=>rpcReply(payload,{turnId:'running-turn'}));
+    try{
+      tab.api.syncTurnSnapshot(historyTurn(0));
+      const opening={id:'opening-user',type:'userMessage',content:[{type:'text',text:'Opening prompt.'}]};
+      const followup={id:'followup-user',type:'userMessage',content:[{type:'text',text:'Another restored input.'}]};
+      const before={id:'before-steer',type:'agentMessage',phase:'commentary',text:'Output before steering.'};
+      tab.api.syncTurnSnapshot({id:'running-turn',status:'inProgress',items:[opening,followup,before]});
+      tab.document.querySelector('#prompt').value='Steering prompt.';
+      tab.document.querySelector('#prompt').dispatchEvent(new tab.dom.window.KeyboardEvent('keydown',{key:'Enter',ctrlKey:true,bubbles:true,cancelable:true}));await flushUi();
+      const call=tab.calls.find(call=>call.method==='turn/steer');
+      tab.api.notify('item/completed',{threadId:'steering-placement',turnId:'running-turn',item:{id:'steer-user',type:'userMessage',clientId:call.params.clientUserMessageId,content:call.params.input}});
+      const steering=tab.api.state.items.get('steer-user'),after={id:'after-steer',type:'agentMessage',phase:'commentary',text:'Output after steering.'};
+      tab.api.notify('item/completed',{threadId:'steering-placement',turnId:'running-turn',item:after});
+      tab.document.querySelector('#conversation').prepend(tab.api.state.items.get(opening.id));
+      tab.api.syncTurnSnapshot({id:'running-turn',status:'inProgress',items:[opening,followup,before,after]});
+      expect(steering.parentElement.className).toBe('turn-event-stream');
+      expect(steering.previousElementSibling).toBe(tab.api.state.items.get(before.id));
+      expect(steering.nextElementSibling).toBe(tab.api.state.items.get(after.id));
+      expect(tab.api.state.items.get(opening.id).previousElementSibling).toBe(tab.api.state.turns.get('history-0'));
+      expect(tab.api.state.items.get(opening.id).nextElementSibling).toBe(tab.api.state.items.get(followup.id));
+      expect(tab.document.querySelectorAll('.user-turn[data-turn-id="running-turn"]')).toHaveLength(3);
     }finally{tab.dom.window.close()}
   },30000);
 
@@ -677,6 +703,31 @@ describe('user message recovery after switching',()=>{
 
 describe('history and editing request races',()=>{
   for(const transport of ['ws','sse']){
+    for(const includeCurrent of [false,true])test(`${transport} keeps a submitted prompt beside live output when delayed history ${includeCurrent?'includes':'excludes'} the new turn`,async()=>{
+      let releasePage!:(result:any)=>void;
+      const gate=new Promise<any>(resolve=>{releasePage=resolve});
+      const current={id:'new-turn',status:'inProgress',items:[
+        {id:'new-user',type:'userMessage',content:[{type:'text',text:'New question while history loads.'}]},
+        {id:'new-reasoning',type:'reasoning',status:'inProgress',summary:['New reasoning must keep its node.']},
+      ]};
+      const tab=await createTab(transport,'live-history-race',payload=>payload.method==='thread/turns/list'?gate.then(result=>rpcReply(payload,result)):historyRpcResult(payload));
+      try{
+        const opening=tab.api.openThread('live-history-race');await flushUi();
+        tab.document.querySelector('#prompt').value='New question while history loads.';
+        tab.document.querySelector('#composer').dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));await flushUi();
+        const bubble=tab.document.querySelector('[data-optimistic-user]');expect(bubble).not.toBeNull();
+        tab.api.notify('turn/started',{threadId:'live-history-race',turn:{id:current.id,status:'inProgress',items:[]}});
+        tab.api.notify('item/reasoning/summaryTextDelta',{threadId:'live-history-race',turnId:current.id,itemId:'new-reasoning',delta:'New reasoning must keep its node.'});
+        const reasoning=tab.document.querySelector('[data-item-id="new-reasoning"]');
+        releasePage({data:[...(includeCurrent?[current]:[]),historyTurn(0)],nextCursor:null});expect(await opening).toBe(true);
+        expect(bubble.previousElementSibling).toBe(tab.api.state.turns.get('history-0'));
+        tab.api.syncTurnSnapshot(current);
+        expect(tab.api.state.items.get('new-user')).toBe(bubble);expect(bubble.isConnected).toBe(true);
+        expect(tab.document.querySelector('[data-item-id="new-reasoning"]')).toBe(reasoning);
+        expect([...tab.document.querySelectorAll('#conversation > .turn')].map((node:any)=>`${node.dataset.turnId}:${node.classList.contains('user-turn')?'user':'assistant'}`)).toEqual(['history-0:user','history-0:assistant','new-turn:user','new-turn:assistant']);
+      }finally{releasePage?.({data:[]});tab.dom.window.close()}
+    },30000);
+
     test(`${transport} keeps live nodes and chronological order when the first page includes a newer turn`,async()=>{
       let releasePage!:(result:any)=>void;
       const gate=new Promise<any>(resolve=>{releasePage=resolve});
@@ -717,7 +768,7 @@ describe('history and editing request races',()=>{
       }finally{releaseOlder?.({data:[]});tab.dom.window.close()}
     },30000);
 
-    test(`${transport} places retained history before an optimistic replacement and claims it in order`,async()=>{
+    for(const earlyOutput of [false,true])test(`${transport} places retained history before an optimistic replacement${earlyOutput?' with early live output':''} and claims it in order`,async()=>{
       let releasePage!:(result:any)=>void;
       const gate=new Promise<any>(resolve=>{releasePage=resolve});
       const tab=await createTab(transport,'optimistic-edit',payload=>{
@@ -730,6 +781,10 @@ describe('history and editing request races',()=>{
         sendEditedMessage(tab,'history-1','Optimistic replacement.');await flushUi();
         const optimistic=tab.document.querySelector('[data-optimistic-user]');expect(optimistic).not.toBeNull();
         const replacement=historyTurn(2);replacement.items[0].content[0].text='Optimistic replacement.';
+        if(earlyOutput){
+          tab.api.notify('turn/started',{threadId:'optimistic-edit',turn:{id:replacement.id,status:'inProgress',items:[]}});
+          tab.api.notify('item/reasoning/summaryTextDelta',{threadId:'optimistic-edit',turnId:replacement.id,itemId:'replacement-reasoning',delta:'Working on the edit.'});
+        }
         releasePage({data:[replacement,historyTurn(0)],nextCursor:null});await flushUi();
         expect([...tab.document.querySelectorAll('#conversation > .turn')].map((node:any)=>`${node.dataset.turnId}:${node.classList.contains('user-turn')?'user':'assistant'}`)).toEqual(['history-0:user','history-0:assistant','history-2:user','history-2:assistant']);
         expect(optimistic.isConnected).toBe(true);expect(tab.document.querySelectorAll('.user-turn[data-turn-id="history-2"]')).toHaveLength(1);

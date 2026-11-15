@@ -370,13 +370,32 @@ function rememberTurnUserMessage(item,turnId){
   turn.items=items;if(!existing)turns.push(turn);state.active.turns=turns;
   return item;
 }
+function positionUserMessage(message,turnId,root=$('#conversation')){
+  const timeline=state.turns.get(turnId),connected=root.contains(message);
+  // Keep accepted steering messages at their insertion point inside the stream.
+  if(connected&&message.parentElement!==root)return false;
+  if(timeline?.parentElement!==root){if(!connected)appendConversationContent(root,message);return !connected}
+  let next=message.nextElementSibling;
+  while(next?.classList.contains('user-turn'))next=next.nextElementSibling;
+  if(message.parentElement===root&&next===timeline)return false;
+  // Prefer the next correctly placed input when a turn has several bubbles.
+  const inputs=(state.active?.turns?.find(turn=>turn.id===turnId)?.items||[]).filter(item=>item.type==='userMessage');
+  const index=inputs.findIndex(item=>state.items.get(item.id)===message);let before=timeline;
+  if(index>=0)for(const item of inputs.slice(index+1)){
+    const candidate=state.items.get(item.id);if(candidate?.parentElement!==root)continue;
+    let following=candidate.nextElementSibling;
+    while(following?.classList.contains('user-turn'))following=following.nextElementSibling;
+    if(following===timeline){before=candidate;break}
+  }
+  root.insertBefore(message,before);return true;
+}
 function hydrateTurnUserMessages(turn,root=$('#conversation')){
   let restored=false;
   for(const item of turn?.items||[])if(item.type==='userMessage'){
     const message=state.items.get(item.id);
     if(!message||!root.contains(message)||message.querySelector('.user-message')?.textContent!==textFromInput(item.content)){
       upsertItem(item,turn.id,root,false);restored=true;
-    }
+    }else if(positionUserMessage(message,turn.id,root))restored=true;
   }
   return restored;
 }
@@ -419,8 +438,12 @@ function insertConversationHistory(page){
     const nodes=[...root.children].filter(node=>node.dataset.turnId===turn.id);
     if(nodes.length)firstNodes.set(turn.id,nodes[0]);
     for(const node of nodes)fragment.append(node);
-    const following=state.active.turns.slice(index+1).map(next=>firstNodes.get(next.id)).find(node=>node?.isConnected);
-    root.insertBefore(fragment,following||(untrackedTurn?.isConnected?untrackedTurn:null)||pendingMessageList(root,false)||approvalCardHost(root,false));
+    const following=state.active.turns.slice(index+1).map(next=>firstNodes.get(next.id)).find(node=>node?.parentElement===root);
+    const untracked=untrackedTurn?.parentElement===root?untrackedTurn:null;
+    // A local prompt can precede its already-streaming timeline. Older history
+    // must go before both, or it strands that prompt above the earlier turns.
+    const before=untracked&&(!following||(untracked.compareDocumentPosition(following)&Node.DOCUMENT_POSITION_FOLLOWING))?untracked:following;
+    root.insertBefore(fragment,before||pendingMessageList(root,false)||approvalCardHost(root,false));
   }
   for(const [path,change]of previousChanges)state.changes.set(path,change);
   if(previousReview)state.activeReview=previousReview;
@@ -627,7 +650,7 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true){
     if(item.type==='userMessage'||item.type==='agentMessage'||item.type==='imageGeneration')state.items.set(item.id,el);
   }
   if(item.type==='userMessage'){
-    if(!root.contains(el)){const timeline=state.turns.get(turnId);timeline?.parentElement===root?root.insertBefore(el,timeline):appendConversationContent(root,el)}
+    positionUserMessage(el,turnId,root);
     el.querySelector('.user-message').textContent=textFromInput(item.content);renderUserMessageActions(el,item,turnId);
   }
   if(item.type==='agentMessage'){const timeline=ensureTurnTimeline(turnId,root),body=el.querySelector('.message-text'),text=agentMessageText(item,body.dataset.raw??''),cwd=imageCwd(item),commentary=item.phase==='commentary';placeAgentMessage(el,item,timeline);body.dataset.raw=text;body.innerHTML=renderAssistantMarkdown(text,{cwd})+renderItemImages(item,{cwd,className:'message-image-grid structured-message-images',excludeText:text});renderAssistantMessageActions(el,turnId,commentary);syncWorkedForDivider(turnId)}

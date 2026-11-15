@@ -491,6 +491,77 @@ describe('conversation history pagination',()=>{
 });
 
 describe('user message recovery after switching',()=>{
+  for(const transport of ['ws','sse'])test(`${transport} restores history and terminal status when only a user item arrives before the page`,async()=>{
+    let releasePage!:(result:any)=>void;
+    const gate=new Promise<any>(resolve=>{releasePage=resolve}),turn={...historyTurn(1),durationMs:101593};
+    const tab=await createTab(transport,'early-user-thread',payload=>payload.method==='thread/turns/list'?gate.then(result=>rpcReply(payload,result)):historyRpcResult(payload));
+    try{
+      const opening=tab.api.openThread('early-user-thread');await flushUi();
+      tab.api.notify('item/completed',{threadId:'early-user-thread',turnId:turn.id,item:turn.items[0]});
+      const bubble=tab.api.state.items.get('user-1');
+      releasePage({data:[turn,historyTurn(0)],nextCursor:null});expect(await opening).toBe(true);
+      expect(tab.api.state.active.turns[1].status).toBe('completed');
+      expect(tab.api.state.items.get('user-1')).toBe(bubble);expect(bubble.isConnected).toBe(true);
+      expect(tab.document.querySelector('#conversation').textContent).toContain('Answer 1');
+      expect(tab.api.state.turns.get(turn.id).querySelector('[data-worked-for-divider]').hidden).toBe(false);
+      expect(tab.document.querySelector('#sendButton').dataset.turnId).toBe('');
+      expect([...tab.document.querySelectorAll('#conversation > .turn')].map((node:any)=>`${node.dataset.turnId}:${node.classList.contains('user-turn')?'user':'assistant'}`)).toEqual(['history-0:user','history-0:assistant','history-1:user','history-1:assistant']);
+    }finally{releasePage?.({data:[]});tab.dom.window.close()}
+  },30000);
+
+  for(const transport of ['ws','sse'])test(`${transport} retains streamed user input through empty item events and unchanged live snapshots`,async()=>{
+    const current={...historyTurn(1),status:'inProgress'},prompt=current.items[0];
+    const tab=await createTab(transport,'streamed-prompt-thread',payload=>{
+      if(payload.method==='thread/turns/list'){
+        if(payload.params.limit===50)return rpcReply(payload,{data:[historyTurn(0)],nextCursor:null});
+        expect(payload.params.itemsView).toBe('notLoaded');
+        return rpcReply(payload,{data:[{id:current.id,status:'inProgress',items:[]}],nextCursor:null});
+      }
+      if(payload.method==='host/thread/live')return rpcReply(payload,{active:true,turn:{...current,items:current.items.slice(1)}});
+      return historyRpcResult(payload);
+    });
+    try{
+      await tab.api.openThread('streamed-prompt-thread');
+      tab.api.notify('item/completed',{threadId:'streamed-prompt-thread',turnId:current.id,item:prompt});
+      const bubble=tab.api.state.items.get(prompt.id);
+      await tab.api.syncActiveThread();await tab.api.syncActiveThread();
+      for(const method of ['item/started','item/completed'])for(const content of [[],[{type:'text',text:''}]]){
+        tab.api.notify(method,{threadId:'streamed-prompt-thread',turnId:current.id,item:{...prompt,content}});
+        expect(bubble.querySelector('.user-message').textContent).toBe('Question 1');
+        await tab.api.syncActiveThread();
+        expect(bubble.querySelector('.user-message').textContent).toBe('Question 1');
+      }
+      expect(tab.api.state.active.turns.find((turn:any)=>turn.id===current.id).items.find((item:any)=>item.id===prompt.id).content).toEqual(prompt.content);
+      expect(tab.document.querySelectorAll('.user-turn[data-turn-id="history-1"]')).toHaveLength(1);
+      expect(tab.api.state.items.get(prompt.id)).toBe(bubble);
+      expect(tab.calls.filter(call=>call.method==='thread/turns/list'&&call.params.limit===1).every(call=>call.params.itemsView==='notLoaded')).toBe(true);
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  for(const transport of ['ws','sse'])test(`${transport} restores a missing cached bubble even when polling data is unchanged`,async()=>{
+    const current={...historyTurn(1),status:'inProgress',items:[historyTurn(1).items[0],{id:'live-reasoning',type:'reasoning',summary:['Keep the running reasoning.'],status:'inProgress'}]};
+    const tab=await createTab(transport,'missing-bubble-thread',payload=>{
+      if(payload.method==='thread/turns/list')return rpcReply(payload,{data:payload.params.limit===50?[current,historyTurn(0)]:[{id:current.id,status:'inProgress',items:[]}],nextCursor:null});
+      if(payload.method==='host/thread/live')return rpcReply(payload,{active:true,turn:{...current,items:current.items.slice(1)}});
+      return historyRpcResult(payload);
+    });
+    try{
+      await tab.api.openThread('missing-bubble-thread');await tab.api.syncActiveThread();
+      const bubble=tab.api.state.items.get('user-1'),reasoning=tab.document.querySelector('[data-item-id="live-reasoning"]');
+      for(const missing of ['blank','detached','untracked']){
+        if(missing==='blank')bubble.querySelector('.user-message').textContent='';
+        else{tab.api.state.items.get('user-1').remove();if(missing==='untracked')tab.api.state.items.delete('user-1')}
+        await tab.api.syncActiveThread();
+        expect(tab.document.querySelector('.user-turn[data-turn-id="history-1"] .user-message')?.textContent).toBe('Question 1');
+        expect(tab.document.querySelectorAll('.user-turn[data-turn-id="history-1"]')).toHaveLength(1);
+        if(missing!=='untracked')expect(tab.api.state.items.get('user-1')).toBe(bubble);
+        expect(tab.document.querySelector('[data-item-id="live-reasoning"]')).toBe(reasoning);
+        expect([...tab.document.querySelectorAll('#conversation > .turn')].map((node:any)=>`${node.dataset.turnId}:${node.classList.contains('user-turn')?'user':'assistant'}`)).toEqual(['history-0:user','history-0:assistant','history-1:user','history-1:assistant']);
+      }
+      expect(tab.calls.filter(call=>call.method==='thread/turns/list'&&call.params.limit===1).every(call=>call.params.itemsView==='notLoaded')).toBe(true);
+    }finally{tab.dom.window.close()}
+  },30000);
+
   for(const transport of ['ws','sse'])test(`${transport} hydrates the prompt of a running turn absent from the opened history page`,async()=>{
     let fullReads=0;
     const previous={...historyTurn(0),durationMs:490000},current={...historyTurn(1),status:'inProgress'};
@@ -559,7 +630,7 @@ describe('user message recovery after switching',()=>{
     }finally{tab.dom.window.close()}
   },30000);
 
-  for(const transport of ['ws','sse'])for(const source of ['streamed output','partial snapshot','empty prompt snapshot','tool event']){
+  for(const transport of ['ws','sse'])for(const source of ['streamed output','partial snapshot','empty prompt snapshot','tool event','reasoning event']){
     test(`${transport} restores the opening bubble when ${source} arrives before history`,async()=>{
       let delayed=false,releasePage!:(result:any)=>void;
       const gate=new Promise<any>(resolve=>{releasePage=resolve});
@@ -578,15 +649,17 @@ describe('user message recovery after switching',()=>{
         const reopening=tab.api.openThread('bubble-thread');await flushUi();
         if(source==='streamed output')tab.api.notify('item/agentMessage/delta',{threadId:'bubble-thread',turnId:turn.id,itemId:'answer-1',delta:'Newer live output.'});
         else if(source==='partial snapshot'||source==='empty prompt snapshot')tab.api.syncTurnSnapshot({...turn,items:[...(source==='empty prompt snapshot'?[{...turn.items[0],content:[]}]:[]),{...turn.items[1],text:'Newer live output.'}]});
+        else if(source==='reasoning event')tab.api.notify('item/reasoning/summaryTextDelta',{threadId:'bubble-thread',turnId:turn.id,itemId:'live-reasoning',delta:'Newer live output.'});
         else tab.api.notify('item/started',{threadId:'bubble-thread',turnId:turn.id,item:{id:'live-command',type:'commandExecution',command:'pwd',status:'inProgress'}});
-        const live=source==='tool event'?tab.document.querySelector('.command-activity'):tab.api.state.items.get('answer-1');
+        const live=source==='tool event'?tab.document.querySelector('.command-activity'):source==='reasoning event'?tab.document.querySelector('[data-item-id="live-reasoning"]'):tab.api.state.items.get('answer-1');
         expect(live).not.toBeNull();expect(tab.document.querySelector('.user-message')?.textContent||'').toBe('');
         releasePage(page);expect(await reopening).toBe(true);await flushUi();
         expect(tab.document.querySelectorAll('.user-turn')).toHaveLength(1);
         expect(tab.document.querySelector('.user-message').textContent).toBe('Question 1');
         expect(tab.api.state.active.turns[0].items.some((item:any)=>item.id==='user-1')).toBe(true);
         expect(live.isConnected).toBe(true);
-        if(source!=='tool event')expect(live.textContent).toContain('Newer live output.');
+        if(source==='reasoning event')expect(live.nextElementSibling.textContent).toContain('Newer live output.');
+        else if(source!=='tool event')expect(live.textContent).toContain('Newer live output.');
         expect(tab.document.querySelectorAll('.assistant-turn')).toHaveLength(1);
         expect([...tab.document.querySelectorAll('#conversation > .turn')].map((node:any)=>node.classList.contains('user-turn')?'user':'assistant')).toEqual(['user','assistant']);
         const bubble=tab.document.querySelector('.user-turn');

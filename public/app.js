@@ -354,21 +354,53 @@ function renderConversationHistoryControl(){
   }
   root.prepend(control);
 }
+function hasUserMessageContent(item){
+  return Array.isArray(item?.content)&&item.content.some(part=>part.type!=='text'||part.text);
+}
+function mergeUserMessage(item,previous){
+  return !hasUserMessageContent(item)&&hasUserMessageContent(previous)?{...previous,...item,content:previous.content}:item;
+}
+function rememberTurnUserMessage(item,turnId){
+  if(!state.active||turnId==='optimistic')return item;
+  const turns=state.active.turns||=[],existing=turns.find(turn=>turn.id===turnId);
+  const turn=existing||{id:turnId,items:[]};
+  const items=turn.items||=[],index=items.findIndex(previous=>previous.id===item.id);
+  item=mergeUserMessage(item,index<0?null:items[index]);
+  if(index<0)items.push(item);else items[index]=item;
+  turn.items=items;if(!existing)turns.push(turn);state.active.turns=turns;
+  return item;
+}
+function hydrateTurnUserMessages(turn,root=$('#conversation')){
+  let restored=false;
+  for(const item of turn?.items||[])if(item.type==='userMessage'){
+    const message=state.items.get(item.id);
+    if(!message||!root.contains(message)||message.querySelector('.user-message')?.textContent!==textFromInput(item.content)){
+      upsertItem(item,turn.id,root,false);restored=true;
+    }
+  }
+  return restored;
+}
 function mergeTurnUserMessages(turn,previous){
   // Partial snapshots may omit confirmed inputs, but must not erase them.
   const users=new Map((previous?.items||[]).filter(item=>item.type==='userMessage').map(item=>[item.id,item]));
   let changed=false;
   const items=(turn.items||[]).map(item=>{
     const restored=users.get(item.id);users.delete(item.id);
-    if(item.type==='userMessage'&&!item.content?.length&&restored?.content?.length){changed=true;return {...restored,...item,content:restored.content}}
-    return item;
+    const merged=item.type==='userMessage'?mergeUserMessage(item,restored):item;
+    if(merged!==item)changed=true;
+    return merged;
   });
   return changed||users.size?{...turn,items:[...users.values(),...items]}:turn;
 }
 function insertConversationHistory(page){
   const root=$('#conversation'),current=state.active.turns||[],currentById=new Map(current.map(turn=>[turn.id,turn]));
   const pageById=new Map([...page].reverse().map(turn=>[turn.id,turn]));
-  state.active.turns=[...[...pageById.values()].map(turn=>currentById.has(turn.id)?mergeTurnUserMessages(currentById.get(turn.id),turn):turn),...current.filter(turn=>!pageById.has(turn.id))];
+  state.active.turns=[...[...pageById.values()].map(turn=>{
+    const cached=currentById.get(turn.id);
+    // A user item arriving before history does not establish the turn's status
+    // or replace the rest of its history. Live snapshots still take precedence.
+    return !cached?turn:cached.status?mergeTurnUserMessages(cached,turn):mergeTurnUserMessages(turn,cached);
+  }),...current.filter(turn=>!pageById.has(turn.id))];
   const firstNodes=new Map();
   const untrackedTurn=[...root.children].find(node=>node.matches('.turn')&&!currentById.has(node.dataset.turnId));
   for(const node of root.children)if(node.dataset.turnId&&!firstNodes.has(node.dataset.turnId))firstNodes.set(node.dataset.turnId,node);
@@ -376,13 +408,10 @@ function insertConversationHistory(page){
   // Use connected nodes for timeline lookups. Only new turns move into place;
   // existing output, text selections, and approval cards keep their nodes.
   for(const [index,turn]of state.active.turns.entries()){
-    if(currentById.has(turn.id)||firstNodes.has(turn.id)){
+    if((currentById.has(turn.id)||firstNodes.has(turn.id))&&state.turns.get(turn.id)?.isConnected){
       // Live events can create the timeline before history restores its prompt.
       // Hydrate missing user bubbles without replacing newer output or edits.
-      for(const item of turn.items||[])if(item.type==='userMessage'){
-        const message=state.items.get(item.id);
-        if(!message?.isConnected||!message.querySelector('.user-message')?.textContent)upsertItem(item,turn.id,root,false);
-      }
+      hydrateTurnUserMessages(turn,root);
       continue;
     }
     renderTurn(turn,root);
@@ -582,19 +611,25 @@ function removeReasoningProgress(turnId){const id=reasoningProgressId(turnId),it
 function ensureReasoningProgress(turnId){if(!turnId)return;const turnState=reasoningTurnState(turnId,true);if(turnState.activeGroupId&&turnState.groups.has(turnState.activeGroupId))return;const id=reasoningProgressId(turnId);let group=turnState.groups.get(id);if(!group)group=createReasoningGroup(turnState,id);group.memberIds.add(id);group.items.set(id,{id,type:'reasoning',status:'inProgress',synthetic:true,summary:[],content:[]});turnState.itemToGroup.set(id,id);turnState.activeGroupId=id;upsertItem(reasoningGroupItem(group,turnId),turnId)}
 function normalizeReasoningItem(item,turnId,live=true){if(item.type!=='reasoning'||item.reasoningGroup)return item;const itemId=String(item.id),turnState=reasoningTurnState(turnId,true);let groupId=turnState.itemToGroup.get(itemId),group=groupId&&turnState.groups.get(groupId);if(!group){if(live&&turnState.activeGroupId){const active=turnState.groups.get(turnState.activeGroupId);if(active&&!active.settled)group=active}if(!group)group=createReasoningGroup(turnState,itemId,0,!live&&activeTurnId()!==turnId);groupId=group.id;group.memberIds.add(itemId);turnState.itemToGroup.set(itemId,groupId);if(live)turnState.activeGroupId=groupId}group.items.set(itemId,{...item,id:itemId});const inlineTokens=Number(item.reasoningTokens);if(inlineTokens>0){group.tokens=inlineTokens;group.settled=true;if(turnState.activeGroupId===group.id)turnState.activeGroupId=null}return reasoningGroupItem(group,turnId)}
 function upsertItem(item,turnId,root=$('#conversation'),live=true){
+  // Item notifications are also a source of confirmed inputs. Keep them in
+  // the turn model so partial snapshots cannot erase or forget the prompt.
+  if(item.type==='userMessage')item=rememberTurnUserMessage(item,turnId);
   let el=state.items.get(item.id);if(!el&&item.type==='agentMessage')el=claimEquivalentAgentMessage(item,turnId);prepareTimelineForItem(item,turnId,root,el);if(item.type==='contextCompaction'){if(live)scrollBottom();return}
   item=normalizeReasoningItem(item,turnId,live);
   root.querySelector('#emptyState')?.remove();
   if(concreteWorkItemTypes.has(item.type))ensureTurnTimeline(turnId,root).dataset.hadWorkActivity='true';
   if(!el&&item.type==='userMessage')el=claimPendingUser(item,turnId,root)||claimOptimisticUser(item,root);if(!el){
-    if(item.type==='userMessage'){el=document.createElement('article');el.className='turn user-turn';if(String(item.id).startsWith('local-'))el.dataset.optimisticUser='true';el.innerHTML='<div class="user-message"></div>';const timeline=state.turns.get(turnId);timeline?.isConnected?root.insertBefore(el,timeline):appendConversationContent(root,el)}
+    if(item.type==='userMessage'){el=document.createElement('article');el.className='turn user-turn';if(String(item.id).startsWith('local-'))el.dataset.optimisticUser='true';el.innerHTML='<div class="user-message"></div>'}
     else if(item.type==='agentMessage'){const timeline=ensureTurnTimeline(turnId,root);el=document.createElement('div');el.innerHTML='<div class="message-text"></div>';placeAgentMessage(el,item,timeline)}
     else if(item.type==='imageGeneration'){const timeline=ensureTurnTimeline(turnId,root);el=document.createElement('div');el.className='assistant-generated-image';timeline.querySelector('.turn-event-stream').append(el)}
     else if(['commandExecution','fileChange','mcpToolCall','dynamicToolCall','collabAgentToolCall','subAgentActivity','webSearch','reasoning','plan','imageView'].includes(item.type)){const id=activityItemId(item);el=ensureActivity(turnId,root,id,item.type==='imageView'||item.type==='reasoning');addActivity(item,el,id)}
     else return;
     if(item.type==='userMessage'||item.type==='agentMessage'||item.type==='imageGeneration')state.items.set(item.id,el);
   }
-  if(item.type==='userMessage'){el.querySelector('.user-message').textContent=textFromInput(item.content);renderUserMessageActions(el,item,turnId)}
+  if(item.type==='userMessage'){
+    if(!root.contains(el)){const timeline=state.turns.get(turnId);timeline?.parentElement===root?root.insertBefore(el,timeline):appendConversationContent(root,el)}
+    el.querySelector('.user-message').textContent=textFromInput(item.content);renderUserMessageActions(el,item,turnId);
+  }
   if(item.type==='agentMessage'){const timeline=ensureTurnTimeline(turnId,root),body=el.querySelector('.message-text'),text=agentMessageText(item,body.dataset.raw??''),cwd=imageCwd(item),commentary=item.phase==='commentary';placeAgentMessage(el,item,timeline);body.dataset.raw=text;body.innerHTML=renderAssistantMarkdown(text,{cwd})+renderItemImages(item,{cwd,className:'message-image-grid structured-message-images',excludeText:text});renderAssistantMessageActions(el,turnId,commentary);syncWorkedForDivider(turnId)}
   if(item.type==='imageGeneration'){const html=renderItemImages(item,{cwd:imageCwd(item),className:'generated-image-grid'});el.innerHTML=html||`<div class="generated-image-pending ${item.status==='inProgress'?'loading-shimmer':''}">${item.status==='failed'?'Image generation failed':'Generating image'}</div>`}
   if(item.type==='fileChange'){for(const ch of item.changes||[]){const path=ch.path||ch.filePath||'Changed file';state.changes.set(path,ch)}syncTurnReviewFromItems(turnId);renderChanges()}
@@ -839,7 +874,7 @@ async function latestThreadTurn(threadId){
       const live=await rpc('host/thread/live',{threadId});
       if(live?.active&&live.turn?.id===latest.id){
         const cached=state.active?.id===threadId?state.active.turns?.find(turn=>turn.id===latest.id):null;
-        const hasUserMessage=turn=>(turn?.items||[]).some(item=>item.type==='userMessage'&&item.content?.length);
+        const hasUserMessage=turn=>(turn?.items||[]).some(item=>item.type==='userMessage'&&hasUserMessageContent(item));
         // A turn first discovered by polling may be newer than the opened page.
         // Recover its inputs once, preserving the fresher live output.
         if(!hasUserMessage(live.turn)&&!hasUserMessage(cached)){
@@ -874,7 +909,28 @@ function syncTurnSnapshot(turn,threadId=state.active?.id){
   state.active.turns=turns;root.querySelectorAll('.conversation-loading').forEach(node=>node.remove());
   renderTurn(turn,root);syncTurnRuntime(turn);renderPendingServerRequests();scrollBottom();return true;
 }
-async function syncActiveThread(){if(activeThreadSyncInFlight||!state.active||(state.history&&!state.history.initialized)){scheduleActiveThreadSync();return}const generation=activeThreadSyncGeneration,threadId=state.active.id;activeThreadSyncInFlight=true;let nextDelay=ACTIVE_THREAD_SYNC_IDLE_MS;try{const turn=await latestThreadTurn(threadId);if(generation!==activeThreadSyncGeneration||threadId!==state.active?.id)return;if(turn){const signature=JSON.stringify(turn);nextDelay=turn.status==='inProgress'?ACTIVE_THREAD_SYNC_ACTIVE_MS:ACTIVE_THREAD_SYNC_IDLE_MS;if(signature!==activeThreadSyncSignature){activeThreadSyncSignature=signature;syncTurnSnapshot(turn,threadId)}if(turn.status!=='inProgress')void startNextQueuedSubmission()}}catch{}finally{activeThreadSyncInFlight=false;if(generation===activeThreadSyncGeneration&&threadId===state.active?.id)scheduleActiveThreadSync(nextDelay)}}
+async function syncActiveThread(){
+  if(activeThreadSyncInFlight||!state.active||(state.history&&!state.history.initialized)){scheduleActiveThreadSync();return}
+  const generation=activeThreadSyncGeneration,threadId=state.active.id;
+  activeThreadSyncInFlight=true;let nextDelay=ACTIVE_THREAD_SYNC_IDLE_MS;
+  try{
+    const turn=await latestThreadTurn(threadId);
+    if(generation!==activeThreadSyncGeneration||threadId!==state.active?.id)return;
+    if(turn){
+      const signature=JSON.stringify(turn);
+      nextDelay=turn.status==='inProgress'?ACTIVE_THREAD_SYNC_ACTIVE_MS:ACTIVE_THREAD_SYNC_IDLE_MS;
+      if(signature!==activeThreadSyncSignature){activeThreadSyncSignature=signature;syncTurnSnapshot(turn,threadId)}
+      // Repair missing inputs even when the output snapshot has not changed.
+      // This uses the cached model and leaves live output nodes untouched.
+      if(hydrateTurnUserMessages(state.active.turns.find(cached=>cached.id===turn.id)))scrollBottom();
+      if(turn.status!=='inProgress')void startNextQueuedSubmission();
+    }
+  }catch{}
+  finally{
+    activeThreadSyncInFlight=false;
+    if(generation===activeThreadSyncGeneration&&threadId===state.active?.id)scheduleActiveThreadSync(nextDelay);
+  }
+}
 function resizePrompt(){const e=$('#prompt');e.style.height='auto';e.style.height=Math.min(190,e.scrollHeight)+'px';syncComposerSubmitState()}
 function handleConversationScroll(){const root=$('#conversation'),scrollTop=root.scrollTop;state.followConversationOutput=resolveConversationFollow({following:state.followConversationOutput,previousScrollTop:conversationLastScrollTop,scrollTop,scrollHeight:root.scrollHeight,clientHeight:root.clientHeight});conversationLastScrollTop=scrollTop}
 function handleConversationWheel(event){if(event.deltaY<0)state.followConversationOutput=resolveConversationFollow({following:state.followConversationOutput,previousScrollTop:conversationLastScrollTop,scrollTop:event.currentTarget.scrollTop,scrollHeight:event.currentTarget.scrollHeight,clientHeight:event.currentTarget.clientHeight,upwardIntent:true})}

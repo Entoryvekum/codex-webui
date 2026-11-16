@@ -1,0 +1,23 @@
+# Conversation input contracts
+
+All identities are scoped to the selected runtime and thread. A profile is a
+runtime selection, while provider visibility remains enforced by the server.
+
+| Source | Identity and ordering | Coverage / authority |
+| --- | --- | --- |
+| `thread/turns/list` | Descending pages; each turn's items are native order | `full` describes that read, not a delete command; `notLoaded` has no item authority. A response is fenced by context and the local revision at request start. |
+| `host/thread/live` | Rollout order; native user IDs/client IDs when available | Partial current turn. Assistant rollout IDs may differ from native IDs. No global text or ID-prefix matching. |
+| `turn/started`, `turn/completed` | Native turn ID; lifecycle order | Empty items preserve earlier facts. Terminal status is monotonic within a branch generation. |
+| `item/*` notifications | Native item ID, turn ID, in-stream causal order | Item snapshots merge known fields. Unidentified deltas are appended once per delivered event; equal text does not identify duplicate events. |
+| Local submission | Stable client-generated ID sent to Codex | Retained immediately. `clientId` binds a confirmed user item to this entity. |
+| `turn/start`, `turn/steer` result | Returned native turn / expected turn for steering | Acceptance can arrive before RPC completion; a late response cannot undo acceptance. |
+| `thread/queue/add`, `thread/queue/list` | Queue submission ID and client message ID; server list order | Queued does not mean accepted. Disappearance alone is unknown, not deletion or delivery. |
+| Successful revert / navigation | New local context generation | Invalidates pending reads and effects even for the same thread ID. Does not cancel remote work. |
+| Transport error | No reliable negative acknowledgment | Keep content awaiting confirmation. Only explicit rejection permits a failed state; never automatically resend unknown submissions. |
+
+The server has no universal revision number. Local revisions fence reads started
+before notifications; they are not fabricated server sequence numbers. A reconnect
+establishes a new full-read baseline before applying subsequent stream deltas.
+
+Tests use synthetic fixtures and an injected clock/RPC scheduler. Keep HTTP and
+native runtime integration tests outside the default offline suite.

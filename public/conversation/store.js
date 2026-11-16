@@ -18,7 +18,7 @@ export function mergeOrder(current, incoming, prepend = false) {
   return result;
 }
 
-export function createConversationStore(initial = {}) {
+export function createConversationStore(initial = {}, { diagnostics } = {}) {
   let generation = 0, serial = 0;
   const state = {
     context: null, revision: 0, turns: new Map(), order: [], entities: new Map(), aliases: new Map(),
@@ -76,7 +76,7 @@ export function createConversationStore(initial = {}) {
     if (!group) {
       group = turn.groups.get(turn.activeGroup);
       if (!group || group.settled) {
-        group = { id: item.id, members: [], tokens: 0, settled: false };
+        group = { id: item.id, anchor: entity.key, members: [], tokens: 0, settled: false };
         turn.groups.set(group.id, group);
       }
       group.members.push(entity.key); turn.itemGroups.set(entity.key, group.id);
@@ -162,6 +162,33 @@ export function createConversationStore(initial = {}) {
       for (const group of turn.groups.values()) group.settled = true;
       turn.activeGroup = null;
     }
+    rebuildReasoning(turn);
+  }
+  function rebuildReasoning(turn) {
+    const previous = turn.groups, previousMembership = turn.itemGroups, segments = [];
+    let segment = null;
+    for (const key of turn.order) {
+      const entity = state.entities.get(key);
+      if (entity.data.type !== 'reasoning') { segment = null; continue }
+      const previousGroup = previous.get(previousMembership.get(key));
+      // Token-settled groups are independent measurements even if the next
+      // reasoning item arrives before a visible tool/output boundary.
+      const segmentGroup = segment && previous.get(previousMembership.get(segment.at(-1)));
+      if (segment && (previousGroup?.tokens > 0 || segmentGroup?.tokens > 0) && previousGroup?.id !== segmentGroup?.id) segment = null;
+      if (!segment) { segment = []; segments.push(segment) }
+      segment.push(key);
+    }
+    const groups = new Map(), membership = new Map();
+    for (const members of segments) {
+      const existing = [...previous.values()].find(group => members.includes(group.anchor) && !groups.has(group.id));
+      const first = state.entities.get(members[0]);
+      const group = { id: existing?.id || first.data.id, anchor: existing?.anchor || members[0], members, tokens: existing?.tokens || 0, settled: false };
+      const lastIndex = turn.order.indexOf(members.at(-1));
+      group.settled = TERMINAL.has(turn.data.status) || group.tokens > 0 || lastIndex < turn.order.length - 1;
+      groups.set(group.id, group); for (const member of members) membership.set(member, group.id);
+    }
+    turn.groups = groups; turn.itemGroups = membership;
+    turn.activeGroup = [...groups.values()].findLast(group => !group.settled)?.id || null;
   }
   function reconcileSourceIdentities(turn, incoming, event) {
     if (!['live', 'poll', 'history'].includes(event.source)) return;
@@ -197,8 +224,8 @@ export function createConversationStore(initial = {}) {
     if (confirmed) accept(clientId, confirmed.turnId);
   }
   function reduce(event) {
-    if (!event || !isCurrent(event.context) || event.threadId && event.threadId !== state.context?.threadId) return false;
-    if (state.retiredTurns.has(event.turnId || event.turn?.id)) return false;
+    if (!event || !isCurrent(event.context) || event.threadId && event.threadId !== state.context?.threadId) { diagnostics?.record(event, state, 'stale-context'); return false }
+    if (state.retiredTurns.has(event.turnId || event.turn?.id)) { diagnostics?.record(event, state, 'retired-turn'); return false }
     state.revision++;
     switch (event.type) {
       case 'history': {
@@ -263,10 +290,12 @@ export function createConversationStore(initial = {}) {
         state.usage = clone(event.tokenUsage);
         const turn = state.turns.get(event.turnId);
         if (turn) {
-          let group = turn.groups.get(turn.activeGroup);
-          if (!group && Number(event.tokenUsage?.last?.reasoningOutputTokens) > 0) {
+          let group = turn.groups.get(turn.activeGroup) || [...turn.groups.values()].findLast(candidate => !candidate.tokens);
+          if (!group && !turn.groups.size && Number(event.tokenUsage?.last?.reasoningOutputTokens) > 0) {
             const id = `reasoning-progress-${turn.id}`;
             const entity = upsert(turn.id, { id, type: 'reasoning', synthetic: true, summary: [], content: [] });
+            const responseIndex = turn.order.findLastIndex(key => state.entities.get(key).data.type === 'agentMessage');
+            if (responseIndex >= 0) { turn.order = turn.order.filter(key => key !== entity.key); turn.order.splice(responseIndex, 0, entity.key) }
             group = turn.groups.get(turn.itemGroups.get(entity.key));
           }
           if (group) { group.tokens = Math.max(0, Number(event.tokenUsage?.last?.reasoningOutputTokens) || 0); group.settled = true; turn.activeGroup = null; turn.version = state.revision }
@@ -275,6 +304,8 @@ export function createConversationStore(initial = {}) {
       }
       case 'progress': {
         const turn = ensureTurn(event.turnId);
+        if (event.lifecycle && turn.lifecycleStarted) break;
+        if (event.lifecycle) turn.lifecycleStarted = true;
         if (!turn.activeGroup && !TERMINAL.has(turn.data.status)) {
           const id = `reasoning-progress-${turn.id}${turn.groups.size ? `-${state.revision}` : ''}`;
           upsert(turn.id, { id, type: 'reasoning', synthetic: true, status: 'inProgress', summary: [], content: [] });
@@ -300,8 +331,10 @@ export function createConversationStore(initial = {}) {
       case 'approval': state.approvals.set(event.id, clone(event.request)); break;
       case 'resolved': state.approvals.delete(event.id); break;
       case 'interruptedByUser': { const turn = ensureTurn(event.turnId); turn.data.interruptionSource = 'user'; turn.version = state.revision; break }
-      default: return false;
+      default: diagnostics?.record(event, state, 'unknown-event'); return false;
     }
+    if (event.turnId && state.turns.has(event.turnId)) rebuildReasoning(state.turns.get(event.turnId));
+    diagnostics?.record(event, state);
     if (!event.silent) for (const listener of listeners) listener(event, state);
     return true;
   }
@@ -324,7 +357,7 @@ export function createConversationStore(initial = {}) {
   }
   reset(initial);
   return {
-    state, reset, isCurrent, dispatch: reduce, lookup, ensureTurn,
+    state, reset, isCurrent, dispatch: reduce, lookup,
     context: () => ({ ...state.context }),
     readFence: () => ({ context: { ...state.context }, since: state.revision }),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },

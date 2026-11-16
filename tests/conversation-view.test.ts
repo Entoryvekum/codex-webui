@@ -4,11 +4,13 @@ import { createConversationView } from '../public/conversation/view.js';
 import { createConversationStore } from '../public/conversation/store.js';
 import { snapshotEvent, historyEvent } from '../public/conversation/events.js';
 import { running, previous, user } from './fixtures/conversation/inputs';
+import { seededSchedule } from './helpers/conversation-scheduler';
+import { assertConversationInvariants } from '../public/conversation/store.js';
 
-function setup() {
+function setup(overrides = {}) {
   const dom = new JSDOM('<main id="conversation"></main>'), root = dom.window.document.querySelector('main')!;
   const store = createConversationStore({ threadId: 'thread' }), caches = { items: new Map(), turns: new Map(), dividers: new Map() };
-  const view = createConversationView({ root, caches, cwd: () => '', userActions() {}, assistantActions() {}, createActivity() { throw new Error('Unexpected activity') }, paintActivity() {}, finishTurn(turn, node) { node.querySelector('[data-worked-for-divider]').hidden = turn.status === 'inProgress' } });
+  const view = createConversationView({ root, caches, cwd: () => '', userActions() {}, assistantActions() {}, createActivity() { throw new Error('Unexpected activity') }, paintActivity() {}, finishTurn(turn, node) { node.querySelector('[data-worked-for-divider]').hidden = turn.status === 'inProgress' }, ...overrides });
   store.subscribe(() => view.render(store));
   return { dom, root, store, caches };
 }
@@ -57,5 +59,61 @@ test('terminal divider remains present through partial snapshots', () => {
     store.dispatch(snapshotEvent({ ...running, status: 'interrupted' }));
     store.dispatch(snapshotEvent({ id: running.id, status: 'inProgress', items: [] }));
     expect((root.querySelector('[data-worked-for-divider]') as HTMLElement).hidden).toBe(false);
+  } finally { dom.window.close() }
+});
+
+test('completion and ID confirmation preserve the selected assistant text nodes', () => {
+  const { dom, root, store, caches } = setup();
+  try {
+    store.dispatch(snapshotEvent(running));
+    const body = caches.items.get('native-answer').querySelector('.message-text'), paragraph = body.firstChild, range = dom.window.document.createRange();
+    range.selectNodeContents(body); dom.window.getSelection()!.addRange(range);
+    store.dispatch(snapshotEvent({ ...running, status: 'completed', items: running.items.map(item => ({ ...item, status: 'completed' })) }));
+    expect(body.firstChild).toBe(paragraph); expect(dom.window.getSelection()!.toString()).toContain('example answer');
+  } finally { dom.window.close() }
+});
+
+test('seeded input schedules keep DOM ownership consistent after every transition', () => {
+  for (let seed = 1; seed <= 32; seed++) {
+    const { dom, root, store } = setup();
+    try {
+      store.dispatch({ type: 'submit', clientUserMessageId: 'client-one', input: user().content, kind: 'start' });
+      const schedule = seededSchedule([
+        [snapshotEvent(running), snapshotEvent({ id: running.id, status: 'completed', items: [] })],
+        [historyEvent({ data: [previous] }), snapshotEvent({ id: running.id, items: [] })],
+        [{ type: 'accepted', clientUserMessageId: 'client-one', turnId: running.id }, { type: 'delivery', clientUserMessageId: 'client-one', status: 'queued' }],
+      ], seed);
+      for (const event of schedule) {
+        store.dispatch(event); assertConversationInvariants(store);
+        const sections = [...root.querySelectorAll(':scope > [data-conversation-turn]')].filter(node => node.getAttribute('data-turn-id') !== 'optimistic');
+        expect(sections.map(node => node.getAttribute('data-turn-id')), `seed ${seed}`).toEqual(store.state.order);
+        for (const turn of store.turns()) {
+          const section = sections.find(node => node.getAttribute('data-turn-id') === turn.id)!;
+          expect(section.querySelectorAll('.user-turn')).toHaveLength(turn.items.filter(item => item.type === 'userMessage').length);
+          expect(section.querySelector('.native-turn-timeline')!.getAttribute('data-turn-id')).toBe(turn.id);
+        }
+      }
+    } finally { dom.window.close() }
+  }
+});
+
+test('overlapping tool history orders intact row/output pairs and retains expansion', () => {
+  let document: Document;
+  const setupResult = setup({
+    createActivity() { const node = document.createElement('div'); node.innerHTML = '<div class="activity-items"></div>'; return node },
+    paintActivity(item, group) {
+      const row = document.createElement('div'), out = document.createElement('div'); row.dataset.itemId = item.id; row.className = 'activity-item'; out.className = 'activity-output'; out.textContent = item.command;
+      group.querySelector('.activity-items').append(row, out);
+    },
+  });
+  const { dom, root, store } = setupResult; document = dom.window.document;
+  try {
+    const tool = (id: string) => ({ id, type: 'commandExecution', command: `echo ${id}` });
+    store.dispatch(snapshotEvent({ id: running.id, items: [tool('a'), tool('c')] }));
+    const original = root.querySelector('[data-item-id="c"]')!; original.classList.add('expanded');
+    const output = original.nextElementSibling;
+    store.dispatch(historyEvent({ data: [{ id: running.id, items: [tool('a'), tool('b'), tool('c')] }] }));
+    expect([...root.querySelector('.activity-items')!.children].map(node => node.getAttribute('data-item-id') || node.textContent)).toEqual(['a', 'echo a', 'b', 'echo b', 'c', 'echo c']);
+    expect(root.querySelector('[data-item-id="c"]')).toBe(original); expect(original.nextElementSibling).toBe(output); expect(original.classList.contains('expanded')).toBe(true);
   } finally { dom.window.close() }
 });

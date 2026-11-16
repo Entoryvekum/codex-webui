@@ -167,3 +167,22 @@ test('start response binds an opening native item without text-based claiming', 
   expect(store.lookup(running.id, 'native-user').key).toBe(key);
   expect(store.turn(running.id).items).toHaveLength(1); assertConversationInvariants(store);
 });
+
+test('late history cannot group earlier reasoning with a later live phase', () => {
+  const store = create(), turnId = running.id;
+  const old = { id: 'old-reasoning', type: 'reasoning', summary: ['Earlier'] }, latest = { id: 'new-reasoning', type: 'reasoning', summary: ['Later'] };
+  store.dispatch(snapshotEvent({ id: turnId, status: 'inProgress', items: [answer(), latest] }));
+  store.dispatch(historyEvent({ data: [{ id: turnId, items: [old, answer()] }] }));
+  const items = store.turn(turnId, true).items;
+  expect(items.map(item => item.type)).toEqual(['reasoning', 'agentMessage', 'reasoning']);
+  expect(items[0].summary).toEqual(['Earlier']); expect(items[2].summary).toEqual(['Later']);
+});
+
+test('adjacent measurements and late usage never rewrite an earlier reasoning count', () => {
+  const store = create(), turnId = running.id;
+  const reasoning = (id: string) => ({ type: 'item', turnId, item: { id, type: 'reasoning', summary: [id] } });
+  const usage = (tokens: number) => ({ type: 'usage', turnId, tokenUsage: { last: { reasoningOutputTokens: tokens } } });
+  store.dispatch(snapshotEvent(partial)); store.dispatch(reasoning('one')); store.dispatch(usage(17)); store.dispatch(reasoning('two'));
+  store.dispatch({ type: 'item', turnId, item: answer() }); store.dispatch(usage(29)); store.dispatch(usage(29));
+  expect(store.turn(turnId, true).items.filter(item => item.type === 'reasoning').map(item => item.reasoningTokens)).toEqual([17, 29]);
+});

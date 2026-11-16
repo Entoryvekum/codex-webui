@@ -1,6 +1,13 @@
-import { realpathSync } from 'node:fs';
-import { describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { afterAll, describe, expect, test } from 'bun:test';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createTerminalSession, normalizeTerminalResize, resolveTerminalCwd } from '../terminal-service.js';
+
+const fixture = mkdtempSync(join(tmpdir(), 'codex-webui-terminal-test-'));
+const allowed = join(fixture, 'allowed'), project = join(allowed, 'project'), outside = join(fixture, 'outside');
+mkdirSync(project, { recursive: true }); mkdirSync(outside);
+afterAll(() => rmSync(fixture, { recursive: true, force: true }));
 
 describe('terminal service', () => {
   test('accepts bounded PTY sizes and rejects malformed resize messages', () => {
@@ -11,10 +18,10 @@ describe('terminal service', () => {
   });
 
   test('keeps terminal cwd inside the same allowed browse roots', () => {
-    const roots = ['/Users/home'];
-    expect(resolveTerminalCwd('/Users/home/projects/codex-webui', roots, '/Users/home/projects')).toBe(realpathSync('/Users/home/projects/codex-webui'));
-    expect(resolveTerminalCwd('/private/tmp', roots, '/Users/home/projects')).toBe(realpathSync('/Users/home/projects'));
-    expect(resolveTerminalCwd(null, roots, '/Users/home/projects')).toBe(realpathSync('/Users/home/projects'));
+    const roots = [allowed];
+    expect(resolveTerminalCwd(project, roots, allowed)).toBe(realpathSync(project));
+    expect(resolveTerminalCwd(outside, roots, allowed)).toBe(realpathSync(allowed));
+    expect(resolveTerminalCwd(null, roots, allowed)).toBe(realpathSync(allowed));
   });
 
   test('reports a missing PTY worker runtime without crashing the server', async () => {
@@ -23,7 +30,7 @@ describe('terminal service', () => {
     try {
       const result = await new Promise(resolve => {
         const session = createTerminalSession({
-          cwd: realpathSync('/Users/home/projects'),
+          cwd: realpathSync(project),
           onData: () => {},
           onExit: event => { session.kill(); resolve(event); },
         });

@@ -5,8 +5,8 @@ const textFromInput = content => (content || []).filter(part => part.type === 't
 
 // The only owner of conversation node identities and placements. Presenters
 // below paint content/actions; they never merge protocol facts back into data.
-export function createConversationView({ root, caches, cwd, userActions, assistantActions, createActivity, paintActivity, finishTurn, itemChanged = () => {}, translate = text => text }) {
-  const document = root.ownerDocument, containers = new Map(), nodes = new Map(), fingerprints = new Map(), turnFingerprints = new Map(), groups = new Map();
+export function createConversationView({ root, caches, cwd, userActions, assistantActions, createActivity, paintActivity, finishTurn, finishActivity = () => {}, itemChanged = () => {}, translate = text => text }) {
+  const document = root.ownerDocument, containers = new Map(), nodes = new Map(), outputs = new Map(), fingerprints = new Map(), renderedBodies = new Map(), turnFingerprints = new Map(), groups = new Map();
   const place = (parent, ordered) => {
     let cursor = parent.firstElementChild;
     for (const node of ordered) {
@@ -60,7 +60,7 @@ export function createConversationView({ root, caches, cwd, userActions, assista
         return node && section.contains(node) && (item.type !== 'userMessage' || node.querySelector('.user-message')?.textContent === textFromInput(item.content));
       })) continue;
       turnFingerprints.set(model.key, turnFingerprint);
-      const inputs = [], stream = [], finals = [], validGroups = new Set();
+      const inputs = [], stream = [], finals = [], groupRows = new Map();
       let hasOutput = false, activity = null;
       for (let index = 0; index < turn.items.length; index++) {
         const item = turn.items[index], key = item._key; used.add(key);
@@ -75,7 +75,11 @@ export function createConversationView({ root, caches, cwd, userActions, assista
           node.className = commentary ? 'assistant-response assistant-commentary' : 'assistant-response';
           node.toggleAttribute('data-local-conversation-commentary', commentary); node.toggleAttribute('data-local-conversation-final-assistant', !commentary);
           const body = node.querySelector('.message-text'), text = agentMessageText(item, body.dataset.raw || '');
-          if (changed) { body.dataset.raw = text; body.innerHTML = renderAssistantMarkdown(text, { cwd: cwd(item) }) + renderItemImages(item, { cwd: cwd(item), className: 'message-image-grid structured-message-images', excludeText: text }) }
+          if (changed) {
+            const directory = cwd(item), images = renderItemImages(item, { cwd: directory, className: 'message-image-grid structured-message-images', excludeText: text });
+            const bodyFingerprint = JSON.stringify([text, directory, images]);
+            if (renderedBodies.get(key) !== bodyFingerprint) { body.dataset.raw = text; body.innerHTML = renderAssistantMarkdown(text, { cwd: directory }) + images; renderedBodies.set(key, bodyFingerprint) }
+          }
           assistantActions(node, turn.id, commentary); caches.items.set(item.id, node); (commentary ? stream : finals).push(node);
         } else if (activityTypes.has(item.type)) {
           hasOutput = true;
@@ -84,15 +88,17 @@ export function createConversationView({ root, caches, cwd, userActions, assista
             const groupKey = `${model.key}:${key}`;
             activity = groups.get(groupKey);
             if (!activity) { activity = createActivity(turn.id, item.id, standalone); groups.set(groupKey, activity) }
-            validGroups.add(activity); stream.push(activity);
+            groupRows.set(activity, []); stream.push(activity);
           }
           // Attach before painting: expansion keys and summaries use ownership.
           const target = output.querySelector('.turn-event-stream'); if (activity.parentElement !== target) target.append(activity);
           if (node && node.parentElement !== activity.querySelector('.activity-items')) {
-            const pair = node.nextElementSibling; activity.querySelector('.activity-items').append(node); if (pair) activity.querySelector('.activity-items').append(pair);
+            const pair = outputs.get(key) || node.nextElementSibling; activity.querySelector('.activity-items').append(node); if (pair) activity.querySelector('.activity-items').append(pair);
           }
           if (changed || !node) paintActivity(item, activity, String(item.id));
-          node = activity.querySelector(`[data-item-id="${CSS.escape(String(item.id))}"]`); nodes.set(key, node);
+          node = [...activity.querySelectorAll('[data-item-id]')].find(row => row.dataset.itemId === String(item.id)); nodes.set(key, node);
+          const out = outputs.get(key) || node.nextElementSibling; outputs.set(key, out);
+          groupRows.get(activity).push(node, out);
           if (standalone) activity = null;
         } else if (item.type === 'imageGeneration') {
           hasOutput = true; activity = null;
@@ -104,6 +110,7 @@ export function createConversationView({ root, caches, cwd, userActions, assista
       }
       const inputRoot = section.querySelector('.turn-inputs'), streamRoot = output.querySelector('.turn-event-stream'), finalRoot = output.querySelector('.turn-final-slot');
       place(inputRoot, inputs); place(streamRoot, stream); place(finalRoot, finals);
+      for (const [group, ordered] of groupRows) { place(group.querySelector('.activity-items'), ordered); finishActivity(group) }
       for (const [parent, desired] of [[inputRoot, inputs], [streamRoot, stream], [finalRoot, finals]]) for (const child of [...parent.children]) if (!desired.includes(child)) child.remove();
       output.dataset.interruptionSource = turn.interruptionSource || ''; finishTurn(turn, output);
     }
@@ -128,8 +135,8 @@ export function createConversationView({ root, caches, cwd, userActions, assista
     for (const [key, section] of containers) if (!wantedSections.includes(section)) { section.remove(); containers.delete(key) }
     if (list?.isConnected && list.nextElementSibling !== host) root.insertBefore(list, host);
     if (host && root.lastElementChild !== host) root.append(host);
-    for (const [key, node] of nodes) if (!used.has(key)) { node?.remove(); nodes.delete(key); fingerprints.delete(key) }
+    for (const [key, node] of nodes) if (!used.has(key)) { node?.remove(); outputs.get(key)?.remove(); outputs.delete(key); nodes.delete(key); fingerprints.delete(key); renderedBodies.delete(key) }
   }
-  function reset() { containers.clear(); nodes.clear(); fingerprints.clear(); turnFingerprints.clear(); groups.clear() }
+  function reset() { containers.clear(); nodes.clear(); outputs.clear(); fingerprints.clear(); renderedBodies.clear(); turnFingerprints.clear(); groups.clear() }
   return { render, reset };
 }

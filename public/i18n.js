@@ -4,6 +4,11 @@ export const LOCALE_PREFERENCES = Object.freeze(["system", "zh-CN", "en"]);
 const ZH_CN = Object.create(null);
 
 Object.assign(ZH_CN, {
+  "Conversation diagnostics": "对话诊断",
+  "Recent event metadata only; no message content": "仅包含近期事件信息，不含消息正文",
+  "Export": "导出",
+  "Awaiting confirmation": "等待确认",
+  "Message not sent": "消息未发送",
   "Log in": "登录",
   "Log out": "退出登录",
   "Password": "密码",

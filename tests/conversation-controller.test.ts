@@ -56,3 +56,41 @@ test('a stale queue read does not erase a just-confirmed message', async () => {
   network.calls[0].resolve({ data: [], nextCursor: null }); await reading;
   expect(store.state.submissions.get('client-one').status).toBe('accepted'); expect(store.turn(running.id).items).toHaveLength(1);
 });
+
+test('server-side RPC timeouts are unknown delivery and never automatically retried', async () => {
+  const { store, network, controller } = setup();
+  const pending = controller.send({ method: 'turn/start', params: { input: user().content }, clientUserMessageId: 'client-one' });
+  network.calls[0].reject(Object.assign(new Error('Codex request timed out: turn/start'), { code: 'codex_error' }));
+  await expect(pending).rejects.toThrow();
+  expect(store.pending()[0].status).toBe('awaiting-confirmation'); expect(network.calls).toHaveLength(1);
+});
+
+test('a slow old poll does not block polling the newly selected conversation', async () => {
+  const { store, network, controller } = setup();
+  const old = controller.poll(); store.reset({ threadId: 'other' }); const current = controller.poll();
+  expect(network.calls).toHaveLength(2);
+  network.calls[1].resolve({ data: [] }); await current;
+  network.calls[0].resolve({ data: [running] }); await old;
+  expect(store.turns()).toEqual([]); controller.stopPolling();
+});
+
+test('ambiguous rollout identities trigger one bounded canonical read instead of text claiming', async () => {
+  const { store, network, controller } = setup();
+  const canonical = { ...running, items: [...running.items, { ...running.items[1], id: 'second-answer' }] };
+  store.dispatch({ type: 'snapshot', turn: canonical, source: 'poll' });
+  const pending = controller.latest('thread');
+  network.calls[0].resolve({ data: [{ id: running.id, status: 'inProgress' }] }); await flush();
+  network.calls[1].resolve({ active: true, turn: { ...running, items: [{ ...running.items[1], id: 'different-source-id' }] } }); await flush();
+  expect(network.calls[2].method).toBe('thread/turns/list'); expect(network.calls[2].params.itemsView).toBe('full');
+  network.calls[2].resolve({ data: [canonical] }); await pending;
+  expect(store.turn(running.id, true).items.filter(item => item.type === 'agentMessage')).toHaveLength(2);
+});
+
+test('duplicate start notifications cannot invent another thinking phase after output', () => {
+  const { store, controller } = setup();
+  controller.notify('turn/started', { threadId: 'thread', turn: { ...running, items: [] } });
+  controller.notify('item/completed', { threadId: 'thread', turnId: running.id, item: running.items[1] });
+  const before = store.turn(running.id, true);
+  controller.notify('turn/started', { threadId: 'thread', turn: { ...running, items: [] } });
+  expect(store.turn(running.id, true)).toEqual(before);
+});

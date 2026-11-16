@@ -16,8 +16,10 @@ runtime selection, while provider visibility remains enforced by the server.
 | Transport error | No reliable negative acknowledgment | Keep content awaiting confirmation. Only explicit rejection permits a failed state; never automatically resend unknown submissions. |
 
 The server has no universal revision number. Local revisions fence reads started
-before notifications; they are not fabricated server sequence numbers. A reconnect
-establishes a new full-read baseline before applying subsequent stream deltas.
+before notifications; they are not fabricated server sequence numbers. Reconnect
+reads re-establish a snapshot baseline while revision fences preserve newer
+notifications received during the read. Unidentified text deltas do not have an
+exactly-once delivery guarantee and must not be deduplicated by equal content.
 
 Tests use synthetic fixtures and an injected clock/RPC scheduler. Keep HTTP and
 native runtime integration tests outside the default offline suite.

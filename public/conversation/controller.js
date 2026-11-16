@@ -1,14 +1,18 @@
 import { historyEvent, notificationEvent, snapshotEvent, TERMINAL } from './events.js';
 
-export function createConversationController({ store, rpc, clock = globalThis, onError = () => {}, onPoll = () => {}, canPoll = () => true, pollDelay = delay => delay }) {
+export function createConversationController({ store, rpc, clock = globalThis, onError = () => {}, onPoll = () => {}, canPoll = () => true, pollDelay = delay => delay, trace = () => {} }) {
   let pollTimer = null, pollInFlight = null;
   let lastReconciliation = '';
   const stale = () => Object.assign(new Error('Conversation changed'), { staleConversation: true, silentTransportSwitch: true });
 
   async function request(method, params, fence = store.readFence()) {
-    const result = await rpc(method, params);
-    if (!store.isCurrent(fence.context)) throw stale();
-    return { result, fence };
+    const event = { type: 'request', method, threadId: params.threadId, ...fence };
+    trace({ ...event, stage: 'started' });
+    try {
+      const result = await rpc(method, params);
+      if (!store.isCurrent(fence.context)) { trace({ ...event, stage: 'ignored' }, 'stale-context'); throw stale() }
+      trace({ ...event, stage: 'completed' }); return { result, fence };
+    } catch (error) { if (!error.staleConversation) trace({ ...event, stage: 'failed' }, 'request-failed'); throw error }
   }
   async function history(params) {
     const { result, fence } = await request('thread/turns/list', params);
@@ -44,6 +48,7 @@ export function createConversationController({ store, rpc, clock = globalThis, o
           }
           const reconciliation = JSON.stringify([fence.context.generation, turn.id, (live.turn.items || []).map(item => item.id)]);
           if (store.state.turns.get(turn.id)?.needsReconcile && lastReconciliation !== reconciliation) {
+            trace({ type: 'reconcile', turnId: turn.id, ...fence }, 'ambiguous-identity');
             lastReconciliation = reconciliation;
             try {
               const fresh = store.readFence();
@@ -87,7 +92,7 @@ export function createConversationController({ store, rpc, clock = globalThis, o
     const event = notificationEvent(method, params);
     if (!event) return false;
     const applied = store.dispatch(event);
-    if (applied && method === 'turn/started' && params.turn?.id) store.dispatch({ type: 'progress', turnId: params.turn.id });
+    if (applied && method === 'turn/started' && params.turn?.id) store.dispatch({ type: 'progress', turnId: params.turn.id, lifecycle: true });
     return applied;
   }
   function stopPolling() { if (pollTimer != null) clock.clearTimeout(pollTimer); pollTimer = null }

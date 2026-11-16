@@ -1,6 +1,6 @@
 import { TERMINAL } from './events.js';
 
-const clone = value => value === undefined ? undefined : structuredClone(value);
+const clone = value => value === undefined ? undefined : typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value));
 const populated = value => Array.isArray(value) ? value.some(part => typeof part !== 'object' || part.type !== 'text' || part.text) : value !== '' && value != null;
 
 // Merge ordering constraints without deleting absent entries. A history page
@@ -22,7 +22,7 @@ export function createConversationStore(initial = {}) {
   let generation = 0, serial = 0;
   const state = {
     context: null, revision: 0, turns: new Map(), order: [], entities: new Map(), aliases: new Map(),
-    submissions: new Map(), clients: new Map(), queue: [], activeTurnId: '', approvals: new Map(), usage: null,
+    submissions: new Map(), clients: new Map(), queue: [], activeTurnId: '', approvals: new Map(), usage: null, retiredTurns: new Set(), history: { initialized: false, cursor: null },
   };
   const listeners = new Set();
   const nativeAlias = (turnId, id) => JSON.stringify([turnId, String(id)]);
@@ -31,6 +31,8 @@ export function createConversationStore(initial = {}) {
   function reset(context = {}) {
     generation++;
     state.context = { ...context, generation };
+    state.retiredTurns = new Set(context.retiredTurnIds || []);
+    state.history = { initialized: false, cursor: null };
     state.revision = 0; state.order = []; state.queue = []; state.activeTurnId = ''; state.usage = null;
     for (const key of ['turns', 'entities', 'aliases', 'submissions', 'clients', 'approvals']) state[key].clear();
     return state.context;
@@ -41,7 +43,7 @@ export function createConversationStore(initial = {}) {
   function ensureTurn(id) {
     let turn = state.turns.get(id);
     if (!turn) {
-      turn = { id, key: `turn:${++serial}`, data: { id }, order: [], fields: new Map(), version: 0, groups: new Map(), itemGroups: new Map(), activeGroup: null, needsReconcile: false };
+      turn = { id, key: `turn:${++serial}`, data: { id }, order: [], fields: new Map(), version: 0, groups: new Map(), itemGroups: new Map(), activeGroup: null, needsReconcile: false, unverifiedIds: new Set() };
       state.turns.set(id, turn); state.order.push(id);
     }
     return turn;
@@ -50,10 +52,12 @@ export function createConversationStore(initial = {}) {
     let changed = false;
     for (const [field, value] of Object.entries(incoming)) {
       if (field === 'items' || value === undefined) continue;
-      if (event.since !== undefined && (fields.get(field) || 0) > event.since) continue;
+      if (event.source === 'history' && field !== 'id' && populated(target[field])) continue;
+      if (event.since !== undefined && (fields.get(field) || 0) > event.since && populated(target[field])) continue;
       if (field === 'status' && TERMINAL.has(target.status) && !TERMINAL.has(value)) continue;
       // Empty acknowledgments/partial reads never erase known message content.
       if (['text', 'content', 'summary', 'aggregatedOutput'].includes(field) && !populated(value) && populated(target[field])) continue;
+      if (['text', 'aggregatedOutput'].includes(field) && typeof value === 'string' && typeof target[field] === 'string' && target[field].startsWith(value)) continue;
       if (JSON.stringify(target[field]) === JSON.stringify(value)) continue;
       target[field] = clone(value); fields.set(field, state.revision); changed = true;
     }
@@ -87,6 +91,18 @@ export function createConversationStore(initial = {}) {
     state.queue = state.queue.filter(id => id !== record.clientUserMessageId);
     if (record.turnId) {
       const turn = ensureTurn(record.turnId), entity = state.entities.get(record.key);
+      // A successful start RPC identifies this turn's opening user message even
+      // when older native history omits clientId. This is a turn/role binding,
+      // never a search for matching text elsewhere in the conversation.
+      if (record.kind !== 'steer') {
+        const opening = turn.order.map(key => state.entities.get(key)).find(candidate => candidate.data.type === 'userMessage' && candidate.key !== entity.key);
+        if (opening && !opening.data.clientId) {
+          for (const alias of opening.aliases) { state.aliases.set(alias, entity.key); entity.aliases.add(alias) }
+          mergeFields(entity.data, opening.data, entity.fields, {});
+          turn.order = turn.order.map(key => key === opening.key ? entity.key : key).filter((key, index, all) => all.indexOf(key) === index);
+          state.entities.delete(opening.key);
+        }
+      }
       const previousTurn = state.turns.get(entity.turnId);
       if (previousTurn && previousTurn !== turn) previousTurn.order = previousTurn.order.filter(key => key !== entity.key);
       entity.turnId = record.turnId;
@@ -102,16 +118,22 @@ export function createConversationStore(initial = {}) {
     const turn = ensureTurn(turnId), clientId = item.clientId || item.clientUserMessageId;
     let entity = lookup(turnId, item.id), submission = clientId && state.submissions.get(String(clientId));
     if (submission) entity = state.entities.get(submission.key);
+    if (!entity && item.type === 'userMessage' && !clientId) {
+      const opening = [...state.submissions.values()].find(record => record.turnId === turnId && record.status === 'accepted' && record.kind !== 'steer' && !state.entities.get(record.key).aliases.size);
+      if (opening) entity = state.entities.get(opening.key);
+    }
     // Different source IDs are not guessed from their spelling or text. The
     // controller may bind a verified native/rollout mapping explicitly.
     const isNew = !entity;
     if (!entity) {
-      entity = { key: `item:${++serial}`, turnId, data: {}, fields: new Map(), version: 0, aliases: new Set() };
+      entity = { key: `item:${++serial}`, turnId, data: {}, fields: new Map(), version: 0, aliases: new Set(), sources: new Set() };
       state.entities.set(entity.key, entity);
     }
     entity.turnId = turnId;
     const alias = nativeAlias(turnId, item.id);
     state.aliases.set(alias, entity.key); entity.aliases.add(alias);
+    (entity.sources ||= new Set()).add(event.source || 'poll');
+    entity.uncertain = entity.sources.size === 1 && entity.sources.has('live') && turn.unverifiedIds.has(String(item.id));
     if (clientId) state.clients.set(String(clientId), entity.key);
     if (mergeFields(entity.data, item, entity.fields, event)) { entity.version = state.revision; turn.version = state.revision }
     if (!turn.order.includes(entity.key)) turn.order.push(entity.key);
@@ -122,9 +144,11 @@ export function createConversationStore(initial = {}) {
   function mergeTurn(snapshot, event) {
     if (!snapshot?.id) return;
     const turn = ensureTurn(snapshot.id);
+    if (event.source === 'poll' && event.coverage === 'full') turn.needsReconcile = false;
     if (mergeFields(turn.data, snapshot, turn.fields, event)) turn.version = state.revision;
     if (event.coverage !== 'notLoaded') {
       const before = [...turn.order];
+      reconcileSourceIdentities(turn, snapshot.items || [], event);
       const keys = (snapshot.items || []).map(item => upsert(turn.id, item, event)?.key).filter(Boolean);
       turn.order = mergeOrder(before, keys, event.source === 'history');
     }
@@ -137,6 +161,28 @@ export function createConversationStore(initial = {}) {
       }
       for (const group of turn.groups.values()) group.settled = true;
       turn.activeGroup = null;
+    }
+  }
+  function reconcileSourceIdentities(turn, incoming, event) {
+    if (!['live', 'poll', 'history'].includes(event.source)) return;
+    const phase = item => item.phase || 'final_answer';
+    const text = item => item.type === 'agentMessage' ? item.text || '' : [...(item.summary || []), ...(item.content || [])].filter(part => typeof part === 'string').join('\n');
+    for (const type of ['agentMessage', 'reasoning']) {
+      const known = turn.order.map(key => state.entities.get(key)).filter(entity => entity.data.type === type);
+      const observed = incoming.filter(item => item.type === type);
+      for (const [index, item] of observed.entries()) {
+        if (lookup(turn.id, item.id)) continue;
+        const candidate = known[index], value = text(item);
+        if (!candidate || !value || phase(candidate.data) !== phase(item)) continue;
+        const oppositeSource = event.source === 'live' ? [...(candidate.sources || [])].some(source => source !== 'live') : candidate.sources?.has('live');
+        if (!oppositeSource) continue;
+        const compatible = entity => phase(entity.data) === phase(item) && (text(entity.data).startsWith(value) || value.startsWith(text(entity.data))) && text(entity.data);
+        // Verify same turn, role, phase, ordinal and unique nonempty content
+        // correspondence across sources. Equal text alone is never an identity.
+        if (compatible(candidate) && known.filter(compatible).length === 1 && observed.filter(other => phase(other) === phase(item) && text(other) === value).length === 1) {
+          const alias = nativeAlias(turn.id, item.id); state.aliases.set(alias, candidate.key); candidate.aliases.add(alias);
+        } else { turn.needsReconcile = true; if (event.source === 'live') turn.unverifiedIds.add(String(item.id)) }
+      }
     }
   }
   function submit(event) {
@@ -152,12 +198,14 @@ export function createConversationStore(initial = {}) {
   }
   function reduce(event) {
     if (!event || !isCurrent(event.context) || event.threadId && event.threadId !== state.context?.threadId) return false;
+    if (state.retiredTurns.has(event.turnId || event.turn?.id)) return false;
     state.revision++;
     switch (event.type) {
       case 'history': {
         const before = [...state.order];
         for (const turn of event.turns) mergeTurn(turn, event);
         state.order = mergeOrder(before, event.turns.map(turn => turn.id), true);
+        if (event.page) state.history = { initialized: true, cursor: event.page.cursor };
         break;
       }
       case 'snapshot': mergeTurn(event.turn, event); break;
@@ -254,7 +302,7 @@ export function createConversationStore(initial = {}) {
       case 'interruptedByUser': { const turn = ensureTurn(event.turnId); turn.data.interruptionSource = 'user'; turn.version = state.revision; break }
       default: return false;
     }
-    for (const listener of listeners) listener(event, state);
+    if (!event.silent) for (const listener of listeners) listener(event, state);
     return true;
   }
   function projectTurn(id, grouped = false) {
@@ -263,10 +311,11 @@ export function createConversationStore(initial = {}) {
     const emitted = new Set(), items = [];
     for (const key of turn.order) {
       const entity = state.entities.get(key), groupId = turn.itemGroups.get(key), group = grouped && turn.groups.get(groupId);
+      if (grouped && entity.uncertain) continue;
       if (group) {
         if (emitted.has(group.id)) continue;
         emitted.add(group.id);
-        const members = group.members.map(member => state.entities.get(member)?.data).filter(Boolean);
+        const members = group.members.map(member => state.entities.get(member)).filter(member => member && !member.uncertain).map(member => member.data);
         if (members.every(item => item.synthetic) && group.settled && !group.tokens) continue;
         items.push({ id: group.id, type: 'reasoning', reasoningGroup: true, synthetic: members.every(item => item.synthetic), status: group.settled ? 'completed' : 'inProgress', summary: members.flatMap(item => item.summary || []), content: members.flatMap(item => item.content || []), ...(group.tokens > 0 ? { reasoningTokens: group.tokens } : {}), _key: `reasoning:${turn.key}:${group.id}` });
       } else items.push({ ...entity.data, _key: entity.key });

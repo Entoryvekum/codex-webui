@@ -2220,6 +2220,13 @@ body:not(.side-panel-open) .changes-panel {
 .turn {
   margin-bottom: var(--conversation-item-gap);
 }
+.conversation-turn {
+  max-width: 760px;
+  margin: 0 auto;
+}
+.turn-inputs:empty {
+  display: none;
+}
 .native-turn-timeline.assistant-turn {
   display: flex;
   max-width: 760px;

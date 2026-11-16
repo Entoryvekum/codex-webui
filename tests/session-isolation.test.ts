@@ -204,7 +204,7 @@ describe('lightweight resume before sending',()=>{
         expect(tab.calls[1].params.threadId).toBe('resume-thread');
         expect(tab.calls[1].params.input).toEqual([{type:'text',text:'Continue this conversation.'}]);
         expect(api.state.active.turns).toBe(history);
-        expect(api.state.active.turns.map((turn:any)=>turn.id)).toEqual(['history-turn','late-history-turn']);
+        expect(api.state.active.turns.map((turn:any)=>turn.id)).toEqual(['history-turn','late-history-turn','new-turn']);
         expect(api.state.active.name).toBe('Resumed title');expect(api.state.active.canAcceptDirectInput).toBe(true);
         expect(originalMessage.isConnected).toBe(true);
         expect(document.querySelector('#conversation').textContent).toContain('History updated during resume.');
@@ -311,7 +311,7 @@ describe('conversation history pagination',()=>{
         const root=tab.document.querySelector('#conversation');let scrollTop=180;
         Object.defineProperty(root,'scrollTop',{configurable:true,get:()=>scrollTop,set:value=>{scrollTop=value}});
         root.getBoundingClientRect=()=>({top:0});
-        const anchor=tab.document.querySelector('.user-turn[data-turn-id="history-70"]');
+        const anchor=tab.document.querySelector('.conversation-turn[data-turn-id="history-70"]');
         anchor.getBoundingClientRect=()=>({top:tab.api.state.active.turns[0].id==='history-20'?1020:20,bottom:60});
         tab.api.state.followConversationOutput=true;
         const more=tab.document.querySelector('.load-older');more.click();more.click();await flushUi();
@@ -505,7 +505,7 @@ describe('user message recovery after switching',()=>{
       expect(tab.document.querySelector('#conversation').textContent).toContain('Answer 1');
       expect(tab.api.state.turns.get(turn.id).querySelector('[data-worked-for-divider]').hidden).toBe(false);
       expect(tab.document.querySelector('#sendButton').dataset.turnId).toBe('');
-      expect([...tab.document.querySelectorAll('#conversation > .turn')].map((node:any)=>`${node.dataset.turnId}:${node.classList.contains('user-turn')?'user':'assistant'}`)).toEqual(['history-0:user','history-0:assistant','history-1:user','history-1:assistant']);
+      expect([...tab.document.querySelectorAll('#conversation > .conversation-turn > .turn-inputs > .turn, #conversation > .conversation-turn > .turn')].map((node:any)=>`${node.dataset.turnId}:${node.classList.contains('user-turn')?'user':'assistant'}`)).toEqual(['history-0:user','history-0:assistant','history-1:user','history-1:assistant']);
     }finally{releasePage?.({data:[]});tab.dom.window.close()}
   },30000);
 
@@ -557,7 +557,7 @@ describe('user message recovery after switching',()=>{
         expect(tab.document.querySelectorAll('.user-turn[data-turn-id="history-1"]')).toHaveLength(1);
         if(missing!=='untracked')expect(tab.api.state.items.get('user-1')).toBe(bubble);
         expect(tab.document.querySelector('[data-item-id="live-reasoning"]')).toBe(reasoning);
-        expect([...tab.document.querySelectorAll('#conversation > .turn')].map((node:any)=>`${node.dataset.turnId}:${node.classList.contains('user-turn')?'user':'assistant'}`)).toEqual(['history-0:user','history-0:assistant','history-1:user','history-1:assistant']);
+        expect([...tab.document.querySelectorAll('#conversation > .conversation-turn > .turn-inputs > .turn, #conversation > .conversation-turn > .turn')].map((node:any)=>`${node.dataset.turnId}:${node.classList.contains('user-turn')?'user':'assistant'}`)).toEqual(['history-0:user','history-0:assistant','history-1:user','history-1:assistant']);
       }
       expect(tab.calls.filter(call=>call.method==='thread/turns/list'&&call.params.limit===1).every(call=>call.params.itemsView==='notLoaded')).toBe(true);
     }finally{tab.dom.window.close()}
@@ -585,7 +585,7 @@ describe('user message recovery after switching',()=>{
       await tab.api.syncActiveThread();await flushUi();
       expect(fullReads).toBe(1);expect(tab.document.querySelectorAll('.user-turn[data-turn-id="history-1"]')).toHaveLength(1);
       expect(tab.document.querySelector('.user-turn[data-turn-id="history-1"]')).toBe(bubble);
-      expect([...tab.document.querySelectorAll('#conversation > .turn')].map((node:any)=>`${node.dataset.turnId}:${node.classList.contains('user-turn')?'user':'assistant'}`)).toEqual(['history-0:user','history-0:assistant','history-1:user','history-1:assistant']);
+      expect([...tab.document.querySelectorAll('#conversation > .conversation-turn > .turn-inputs > .turn, #conversation > .conversation-turn > .turn')].map((node:any)=>`${node.dataset.turnId}:${node.classList.contains('user-turn')?'user':'assistant'}`)).toEqual(['history-0:user','history-0:assistant','history-1:user','history-1:assistant']);
       expect(tab.calls.filter(call=>call.method==='thread/turns/list'&&call.params.itemsView==='full'&&call.params.limit===1)[0].params).toEqual({threadId:'late-turn-thread',limit:1,sortDirection:'desc',itemsView:'full'});
     }finally{tab.dom.window.close()}
   },30000);
@@ -627,7 +627,7 @@ describe('user message recovery after switching',()=>{
       expect(steering.parentElement.className).toBe('turn-event-stream');
       expect(steering.previousElementSibling).toBe(tab.api.state.items.get(before.id));
       expect(steering.nextElementSibling).toBe(tab.api.state.items.get(after.id));
-      expect(tab.api.state.items.get(opening.id).previousElementSibling).toBe(tab.api.state.turns.get('history-0'));
+      expect(tab.api.state.items.get(opening.id).closest('[data-conversation-turn]').previousElementSibling).toBe(tab.api.state.turns.get('history-0').closest('[data-conversation-turn]'));
       expect(tab.api.state.items.get(opening.id).nextElementSibling).toBe(tab.api.state.items.get(followup.id));
       expect(tab.document.querySelectorAll('.user-turn[data-turn-id="running-turn"]')).toHaveLength(3);
     }finally{tab.dom.window.close()}
@@ -687,7 +687,7 @@ describe('user message recovery after switching',()=>{
         if(source==='reasoning event')expect(live.nextElementSibling.textContent).toContain('Newer live output.');
         else if(source!=='tool event')expect(live.textContent).toContain('Newer live output.');
         expect(tab.document.querySelectorAll('.assistant-turn')).toHaveLength(1);
-        expect([...tab.document.querySelectorAll('#conversation > .turn')].map((node:any)=>node.classList.contains('user-turn')?'user':'assistant')).toEqual(['user','assistant']);
+        expect([...tab.document.querySelectorAll('#conversation > .conversation-turn > .turn-inputs > .turn, #conversation > .conversation-turn > .turn')].map((node:any)=>node.classList.contains('user-turn')?'user':'assistant')).toEqual(['user','assistant']);
         const bubble=tab.document.querySelector('.user-turn');
         // CLI rollout snapshots omit the opening prompt. Preserve the restored
         // input in the turn model as well as its existing DOM node.
@@ -710,7 +710,7 @@ describe('history and editing request races',()=>{
         {id:'new-user',type:'userMessage',content:[{type:'text',text:'New question while history loads.'}]},
         {id:'new-reasoning',type:'reasoning',status:'inProgress',summary:['New reasoning must keep its node.']},
       ]};
-      const tab=await createTab(transport,'live-history-race',payload=>payload.method==='thread/turns/list'?gate.then(result=>rpcReply(payload,result)):historyRpcResult(payload));
+      const tab=await createTab(transport,'live-history-race',payload=>payload.method==='thread/turns/list'?gate.then(result=>rpcReply(payload,result)):payload.method==='turn/start'?rpcReply(payload,{turn:{id:current.id,status:'inProgress',items:[]}}):historyRpcResult(payload));
       try{
         const opening=tab.api.openThread('live-history-race');await flushUi();
         tab.document.querySelector('#prompt').value='New question while history loads.';
@@ -720,11 +720,11 @@ describe('history and editing request races',()=>{
         tab.api.notify('item/reasoning/summaryTextDelta',{threadId:'live-history-race',turnId:current.id,itemId:'new-reasoning',delta:'New reasoning must keep its node.'});
         const reasoning=tab.document.querySelector('[data-item-id="new-reasoning"]');
         releasePage({data:[...(includeCurrent?[current]:[]),historyTurn(0)],nextCursor:null});expect(await opening).toBe(true);
-        expect(bubble.previousElementSibling).toBe(tab.api.state.turns.get('history-0'));
+        expect(bubble.closest('[data-conversation-turn]').previousElementSibling).toBe(tab.api.state.turns.get('history-0').closest('[data-conversation-turn]'));
         tab.api.syncTurnSnapshot(current);
         expect(tab.api.state.items.get('new-user')).toBe(bubble);expect(bubble.isConnected).toBe(true);
         expect(tab.document.querySelector('[data-item-id="new-reasoning"]')).toBe(reasoning);
-        expect([...tab.document.querySelectorAll('#conversation > .turn')].map((node:any)=>`${node.dataset.turnId}:${node.classList.contains('user-turn')?'user':'assistant'}`)).toEqual(['history-0:user','history-0:assistant','new-turn:user','new-turn:assistant']);
+        expect([...tab.document.querySelectorAll('#conversation > .conversation-turn > .turn-inputs > .turn, #conversation > .conversation-turn > .turn')].map((node:any)=>`${node.dataset.turnId}:${node.classList.contains('user-turn')?'user':'assistant'}`)).toEqual(['history-0:user','history-0:assistant','new-turn:user','new-turn:assistant']);
       }finally{releasePage?.({data:[]});tab.dom.window.close()}
     },30000);
 
@@ -764,7 +764,7 @@ describe('history and editing request races',()=>{
         expect(tab.api.state.active.turns.map((turn:any)=>turn.id)).toEqual(['history-10']);
         expect(tab.document.querySelector('#conversation').textContent).not.toContain('Question 0');
         expect(tab.document.querySelector('.load-older')).toBeNull();
-        expect([...tab.document.querySelectorAll(':scope #conversation > .user-turn')].map((node:any)=>node.querySelector('.user-message').textContent)).toEqual(['Question 10','New branch after edit.']);
+        expect([...tab.document.querySelectorAll('#conversation > .conversation-turn > .turn-inputs > .user-turn')].map((node:any)=>node.querySelector('.user-message').textContent)).toEqual(['Question 10','New branch after edit.']);
       }finally{releaseOlder?.({data:[]});tab.dom.window.close()}
     },30000);
 
@@ -772,6 +772,7 @@ describe('history and editing request races',()=>{
       let releasePage!:(result:any)=>void;
       const gate=new Promise<any>(resolve=>{releasePage=resolve});
       const tab=await createTab(transport,'optimistic-edit',payload=>{
+        if(payload.method==='turn/start')return rpcReply(payload,{turn:{id:'history-2',status:'inProgress',items:[]}});
         if(payload.method==='thread/revert')return rpcReply(payload,{thread:{id:'optimistic-edit',cwd:'/tmp/shared-project',canAcceptDirectInput:true,turns:[]}});
         if(payload.method==='thread/turns/list')return gate.then(result=>rpcReply(payload,result));
         return historyRpcResult(payload);
@@ -786,7 +787,7 @@ describe('history and editing request races',()=>{
           tab.api.notify('item/reasoning/summaryTextDelta',{threadId:'optimistic-edit',turnId:replacement.id,itemId:'replacement-reasoning',delta:'Working on the edit.'});
         }
         releasePage({data:[replacement,historyTurn(0)],nextCursor:null});await flushUi();
-        expect([...tab.document.querySelectorAll('#conversation > .turn')].map((node:any)=>`${node.dataset.turnId}:${node.classList.contains('user-turn')?'user':'assistant'}`)).toEqual(['history-0:user','history-0:assistant','history-2:user','history-2:assistant']);
+        expect([...tab.document.querySelectorAll('#conversation > .conversation-turn > .turn-inputs > .turn, #conversation > .conversation-turn > .turn')].map((node:any)=>`${node.dataset.turnId}:${node.classList.contains('user-turn')?'user':'assistant'}`)).toEqual(['history-0:user','history-0:assistant','history-2:user','history-2:assistant']);
         expect(optimistic.isConnected).toBe(true);expect(tab.document.querySelectorAll('.user-turn[data-turn-id="history-2"]')).toHaveLength(1);
       }finally{releasePage?.({data:[]});tab.dom.window.close()}
     },30000);
@@ -1058,7 +1059,7 @@ describe('load all conversation history',()=>{
         await tab.api.openThread('load-all-thread');await flushUi();
         const root=tab.document.querySelector('#conversation'),original=tab.document.querySelector('.assistant-turn[data-turn-id="history-5"]');
         root.scrollTop=180;root.getBoundingClientRect=()=>({top:0});
-        const anchor=tab.document.querySelector('.user-turn[data-turn-id="history-4"]');
+        const anchor=tab.document.querySelector('.conversation-turn[data-turn-id="history-4"]');
         anchor.getBoundingClientRect=()=>({top:20+(4-Number(tab.api.state.active.turns[0].id.split('-')[1]))*200,bottom:60});
         const all=tab.document.querySelector('.load-all');expect(all.textContent).toBe('Load all');all.click();all.click();await flushUi();
         expect(tab.api.state.followConversationOutput).toBe(false);

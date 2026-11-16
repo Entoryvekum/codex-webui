@@ -145,3 +145,25 @@ test('reasoning stays after preceding text and token counts belong to each group
   store.dispatch(snapshotEvent({ ...partial, status: 'completed' }));
   expect(store.turn(turnId, true).items[0].reasoningTokens).toBe(17);
 });
+
+test('native and rollout IDs bind only with verified scoped sequence evidence', () => {
+  const store = create(); store.dispatch(snapshotEvent(running));
+  const node = store.lookup(running.id, 'native-answer').key;
+  store.dispatch(snapshotEvent({ ...running, items: [{ ...answer(), id: 'unrelated-id-format' }] }, { source: 'live' }));
+  expect(store.lookup(running.id, 'unrelated-id-format').key).toBe(node);
+  expect(store.turn(running.id).items.filter(item => item.type === 'agentMessage')).toHaveLength(1);
+  const duplicate = { ...answer(), id: 'another-native-id' };
+  store.dispatch({ type: 'item', turnId: running.id, item: duplicate, source: 'stream' });
+  store.dispatch(snapshotEvent({ ...running, items: [{ ...answer(), id: 'ambiguous-rollout' }] }, { source: 'live' }));
+  expect(store.state.turns.get(running.id).needsReconcile).toBe(true);
+  expect(store.lookup(running.id, 'ambiguous-rollout').key).not.toBe(node);
+});
+
+test('start response binds an opening native item without text-based claiming', () => {
+  const store = create(); store.dispatch(submit);
+  const key = store.state.submissions.get('client-one').key;
+  store.dispatch(snapshotEvent({ ...running, items: [{ ...user(), clientId: undefined }] }));
+  store.dispatch({ type: 'accepted', clientUserMessageId: 'client-one', turnId: running.id });
+  expect(store.lookup(running.id, 'native-user').key).toBe(key);
+  expect(store.turn(running.id).items).toHaveLength(1); assertConversationInvariants(store);
+});

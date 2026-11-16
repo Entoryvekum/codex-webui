@@ -7,7 +7,7 @@ export function snapshotEvent(turn, options = {}) {
 }
 
 export function historyEvent(result, options = {}) {
-  return { type: 'history', turns: [...(result.data || [])].reverse(), source: 'history', coverage: 'full', ...options };
+  return { type: 'history', turns: [...(result.data || [])].reverse(), source: 'history', coverage: 'full', ...options, ...(options.page ? { page: { cursor: result.nextCursor || null } } : {}) };
 }
 
 export function notificationEvent(method, params) {

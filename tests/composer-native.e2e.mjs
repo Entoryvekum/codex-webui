@@ -88,11 +88,34 @@ const mobileModel=await page.evaluate(()=>{
     horizontalOverflow:document.documentElement.scrollWidth>innerWidth,
   };
 });
-console.log(JSON.stringify({home,contextUsage,modelFilter,modelMain,effortSelection,modelSubmenu,lunaEfforts,solEfforts,mobileModel,errors},null,2));
+// Compare the glyph bounds with the label box: equal max-width values alone
+// cannot detect flex items consuming the space reserved for the reviewer's text.
+const approvalLayouts=[];
+await page.evaluate(()=>{
+  const api=globalThis.__codexWebuiDebug;
+  api.state.config.approvalModelRouting=true;api.setPermissionMode('guardian-approvals');
+});
+for(const width of [1280,720,390,320]){
+  await page.setViewportSize({width,height:844});
+  for(const text of ['无','None','relay/deepseek/approval-model-route'])approvalLayouts.push(await page.evaluate(text=>{
+    const label=document.querySelector('#approvalModelLabel');label.textContent=text;
+    const button=document.querySelector('#approvalModelButton'),box=label.getBoundingClientRect(),bounds=button.getBoundingClientRect(),arrow=button.lastElementChild.getBoundingClientRect();
+    const range=document.createRange();range.selectNodeContents(label);const glyphs=range.getBoundingClientRect();
+    return {
+      viewport:innerWidth,text,labelWidth:box.width,textWidth:glyphs.width,
+      shortLabelFits:text.includes('/')||glyphs.right<=box.right+0.5&&glyphs.left>=box.left-0.5,
+      labelInside:box.left>=bounds.left&&box.right<=bounds.right+0.5,
+      arrowInside:arrow.right<=bounds.right+0.5,
+      horizontalOverflow:document.documentElement.scrollWidth>innerWidth,
+    };
+  },text));
+}
+console.log(JSON.stringify({home,contextUsage,modelFilter,modelMain,effortSelection,modelSubmenu,lunaEfforts,solEfforts,mobileModel,approvalLayouts,errors},null,2));
 await browser.close();
 
 const expected=['add','project','approval','model','dictation','send'];
 if(errors.length
+  ||approvalLayouts.some(layout=>!layout.shortLabelFits||!layout.labelInside||!layout.arrowInside||layout.horizontalOverflow)
   ||!/^What can I help with in .+\?$/.test(home.heading||'')
   ||home.placeholder!=='Do anything'
   ||home.fixedContextVisible

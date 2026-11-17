@@ -16,7 +16,7 @@ if(!build.success)throw new Error(`UI test build failed: ${build.logs.join('\n')
 const source=await build.outputs[0].text();
 const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
 
-async function createTab(transport:string,threadId:string,handleRpc?:(payload:any)=>any,tabOptions:{storage?:Record<string,string>;profile?:string;account?:()=>Promise<Response>}={}){
+async function createTab(transport:string,threadId:string,handleRpc?:(payload:any)=>any,tabOptions:{storage?:Record<string,string>;profile?:string;account?:()=>Promise<Response>;approvalModelRouting?:boolean}={}){
   const url=new URL('http://codex-webui.test/');if(tabOptions.profile)url.searchParams.set('profile',tabOptions.profile);
   const dom=new JSDOM(html,{url:url.href,runScripts:'outside-only'});
   const window=dom.window as any,calls:any[]=[];
@@ -46,7 +46,7 @@ async function createTab(transport:string,threadId:string,handleRpc?:(payload:an
     const url=new URL(resource,window.location.href);
     if(url.pathname==='/api/rpc')return Response.json(await rpcResult(JSON.parse(options.body)));
     if(url.pathname==='/api/codex/respond'){const payload=JSON.parse(options.body);return Response.json(await rpcResult({...payload,type:payload.error?'codex/error':'codex/response'}))}
-    if(url.pathname==='/api/config')return Response.json({home:'/tmp',defaultCwd:'/tmp/shared-project',approvalModelRouting:true});
+    if(url.pathname==='/api/config')return Response.json({home:'/tmp',defaultCwd:'/tmp/shared-project',approvalModelRouting:tabOptions.approvalModelRouting??true});
     if(url.pathname==='/api/account'&&tabOptions.account)return tabOptions.account();
     return Response.json({});
   };
@@ -115,7 +115,7 @@ async function flushUi(){for(let i=0;i<60;i++)await Promise.resolve()}
 describe('remembered approval mode',()=>{
   const storageKey='codex-webui-permission-mode';
   for(const transport of ['ws','sse'])for(const mode of ['default','guardian-approvals'])test(`${transport} restores ${mode} across refresh after delayed account loading`,async()=>{
-    const first=await createTab(transport,'remember-mode');
+    const first=await createTab(transport,'remember-mode',undefined,{approvalModelRouting:false});
     let storage:Record<string,string>;
     try{
       first.api.renderAccount({type:'chatgpt'});first.api.setPermissionMode(mode);
@@ -124,7 +124,7 @@ describe('remembered approval mode',()=>{
     }finally{first.dom.window.close()}
     let releaseAccount!:(value:Response)=>void;
     const account=new Promise<Response>(resolve=>{releaseAccount=resolve});
-    const second=await createTab(transport,'remember-mode',undefined,{storage,account:()=>account});
+    const second=await createTab(transport,'remember-mode',undefined,{storage,account:()=>account,approvalModelRouting:false});
     try{
       await second.api.loadInitial();await flushUi();
       expect(second.dom.window.localStorage.getItem(storageKey)).toBe(mode);
@@ -139,7 +139,7 @@ describe('remembered approval mode',()=>{
   test('an explicit new choice wins over the saved mode while account loading is pending',async()=>{
     let releaseAccount!:(value:Response)=>void;
     const account=new Promise<Response>(resolve=>{releaseAccount=resolve});
-    const tab=await createTab('sse','new-choice',undefined,{storage:{[storageKey]:'guardian-approvals'},account:()=>account});
+    const tab=await createTab('sse','new-choice',undefined,{storage:{[storageKey]:'guardian-approvals'},account:()=>account,approvalModelRouting:false});
     try{
       await tab.api.loadInitial();tab.api.setPermissionMode('default');
       releaseAccount(Response.json({type:'chatgpt'}));await flushUi();
@@ -150,7 +150,7 @@ describe('remembered approval mode',()=>{
 
   test('account lookup failures preserve the preference and retry restores it',async()=>{
     let available=false;
-    const tab=await createTab('ws','account-retry',undefined,{storage:{[storageKey]:'guardian-approvals'},account:async()=>{if(!available)throw new TypeError('Offline');return Response.json({type:'chatgpt'})}});
+    const tab=await createTab('ws','account-retry',undefined,{storage:{[storageKey]:'guardian-approvals'},account:async()=>{if(!available)throw new TypeError('Offline');return Response.json({type:'chatgpt'})},approvalModelRouting:false});
     try{
       await tab.api.loadInitial();await flushUi();
       expect(tab.api.state.permissionMode).toBe('default');expect(tab.dom.window.localStorage.getItem(storageKey)).toBe('guardian-approvals');
@@ -184,7 +184,7 @@ describe('remembered approval mode',()=>{
 
   test('Codex profiles remember their own selection independently',async()=>{
     const key=`${storageKey}:profile:test-profile`;
-    const tab=await createTab('sse','profile-mode',undefined,{profile:'test-profile',storage:{[storageKey]:'guardian-approvals',[key]:'default'}});
+    const tab=await createTab('sse','profile-mode',undefined,{profile:'test-profile',storage:{[storageKey]:'guardian-approvals',[key]:'default'},approvalModelRouting:false});
     try{
       tab.api.renderAccount({type:'chatgpt'});expect(tab.api.state.permissionMode).toBe('default');
       tab.api.setPermissionMode('guardian-approvals');expect(tab.dom.window.localStorage.getItem(key)).toBe('guardian-approvals');
@@ -276,7 +276,7 @@ describe('relay auto-review',()=>{
   },30000);
 
   test('subscription accounts retain the built-in option without provider opt-in',async()=>{
-    const tab=await createTab('ws','subscription-review',undefined,{storage:{[visibilityKey]:'false'}});
+    const tab=await createTab('ws','subscription-review',undefined,{storage:{[visibilityKey]:'false'},approvalModelRouting:false});
     try{
       tab.api.renderAccount({type:'chatgpt'});
       expect(tab.document.querySelector('#settingsAutoReviewRow').hidden).toBe(true);
@@ -289,6 +289,36 @@ describe('relay auto-review',()=>{
 
 describe('approval model picker',()=>{
   const visibilityKey='codex-webui-permission-auto-review',modelKey='codex-webui-approval-model';
+  for(const transport of ['ws','sse'])for(const identity of ['unknown','shared subscription','unavailable'])test(`${transport} keeps relay approval models visible with ${identity} account identity`,async()=>{
+    const key=(name:string)=>`${name}:profile:bifrost`,route='relay-a/codex-auto-review';
+    const accountResponse=()=>identity==='unavailable'?Response.json({error:'Localhost only'},{status:403}):Response.json({type:identity==='unknown'?'unknown':'chatgpt'});
+    let releaseAccount!:(value:Response)=>void;
+    const account=new Promise<Response>(resolve=>{releaseAccount=resolve});
+    const tab=await createTab(transport,'relay-picker',undefined,{profile:'bifrost',storage:{[key(visibilityKey)]:'true',[key('codex-webui-permission-mode')]:'guardian-approvals'},account:()=>account});
+    let storage:Record<string,string>;
+    try{
+      await tab.api.loadInitial();await flushUi();
+      expect(tab.document.querySelector('#approvalModelPicker').hidden).toBe(false);
+      expect(tab.api.permissionTurnPolicy('/tmp')).toMatchObject({approvalModel:null,approvalsReviewer:'user'});
+      releaseAccount(accountResponse());await flushUi();
+      expect(tab.document.querySelector('#approvalModelPicker').hidden).toBe(false);
+      expect(tab.api.permissionTurnPolicy('/tmp')).toMatchObject({approvalModel:null,approvalsReviewer:'user'});
+      const calls=tab.calls.length;
+      tab.api.chooseApprovalModel(route);
+      expect(tab.api.permissionThreadPolicy()).toMatchObject({approvalModel:route,approvalsReviewer:'auto_review'});
+      expect(tab.api.permissionTurnPolicy('/tmp')).toMatchObject({approvalModel:route,approvalsReviewer:'auto_review'});
+      expect(tab.calls).toHaveLength(calls);
+      storage=Object.fromEntries(Object.entries(tab.dom.window.localStorage));
+    }finally{releaseAccount(accountResponse());await flushUi();tab.dom.window.close()}
+    const refreshed=await createTab(transport,'relay-picker',undefined,{profile:'bifrost',storage,account:async()=>accountResponse()});
+    try{
+      await refreshed.api.loadInitial();await flushUi();
+      expect(refreshed.document.querySelector('#approvalModelPicker').hidden).toBe(false);
+      expect(refreshed.document.querySelector('#approvalModelLabel').textContent).toBe(route);
+      expect(refreshed.api.permissionTurnPolicy('/tmp')).toMatchObject({approvalModel:route,approvalsReviewer:'auto_review'});
+    }finally{refreshed.dom.window.close()}
+  },30000);
+
   test('shows beside the main model only for API auto-review and clears back to human review',async()=>{
     const tab=await createTab('ws','picker',undefined,{storage:{[visibilityKey]:'true'}});
     try{
@@ -314,7 +344,7 @@ describe('approval model picker',()=>{
   },30000);
 
   test('subscription auto-review ignores saved API model choices and hides the picker',async()=>{
-    const tab=await createTab('sse','subscription-picker',undefined,{storage:{[modelKey]:'relay-a/reviewer'}});
+    const tab=await createTab('sse','subscription-picker',undefined,{storage:{[modelKey]:'relay-a/reviewer'},approvalModelRouting:false});
     try{
       tab.api.renderAccount({type:'chatgpt'});tab.api.setPermissionMode('guardian-approvals');
       expect(tab.document.querySelector('#approvalModelPicker').hidden).toBe(true);

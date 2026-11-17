@@ -4212,7 +4212,6 @@ body {
 }
 .approval-model-picker[hidden] { display: none; }
 .approval-model-picker { min-width: 0; }
-#approvalModelButton { min-width: 0; max-width: 180px; }
 #approvalModelLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .approval-model-menu { width: 280px; }
 .approval-model-search {
@@ -4229,7 +4228,6 @@ body {
 .approval-model-menu .model-effort-row>span:first-child { overflow-wrap: anywhere; }
 @media(max-width:720px) {
   .composer-left:has(.approval-model-picker:not([hidden])) { flex-wrap: wrap; row-gap: 4px; }
-  #approvalModelButton { max-width: 108px; }
   .approval-model-menu { position: fixed; left: 8px; right: 8px; bottom: 112px; width: auto; }
 }
 .model-menu-title-row {

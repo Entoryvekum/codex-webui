@@ -167,6 +167,10 @@ The WebUI handles app-server requests instead of drawing fake approval cards:
 
 **Approve for me** is available automatically for ChatGPT subscription accounts. If your API provider or gateway supports `codex-auto-review`, enable **Settings → General → Permissions → Auto-review**, then select **Approve for me** below the composer. The option and selected mode are remembered separately for each profile. Enabling the option does not switch modes or probe the provider; review requests are handled by the native Codex runtime.
 
+API accounts also get an **Approval model** picker immediately to the right of the main model when **Approve for me** is selected. It defaults to **None**, which keeps requesting human approval. Select a model or enter its exact gateway route (for example, `relay-a/codex-auto-review`) to enable native automatic review. The choice is remembered per profile and applies to subsequent turns. Subscription accounts keep their native reviewer and do not show this picker.
+
+For Responses-compatible API providers, a private route in the WebUI forwards requests to the configured provider and replaces only the selected Guardian request's model name. Main requests and response streams pass through; routing uses the root conversation and turn IDs, including nested agents. The adapter keeps only in-memory routing metadata and does not save credentials or transcripts. Provider configuration files are not modified. Backend changes require restarting the WebUI service to take effect.
+
 Review data is driven by `turn/diff/updated`. Unified diffs are parsed into files and hunks, and the Review panel supports:
 
 - Unified / Split view
@@ -227,6 +231,12 @@ Run the portable unit suite:
 
 ```bash
 bun run test:unit
+```
+
+Test approval model routing, including native Codex, against local fake providers:
+
+```bash
+bun run test:approval-model-routing
 ```
 
 Check both Bun and browser bundles:

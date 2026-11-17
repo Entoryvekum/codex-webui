@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CodexRuntime } from "../codex-runtime.js";
+import { ApprovalModelRouter } from "../approval-model-router.js";
 
 function threadActionRuntime() {
   const runtime = new CodexRuntime("work", {
@@ -20,6 +21,47 @@ function threadActionRuntime() {
 }
 
 describe("Codex thread actions", () => {
+  test("strips approval routing metadata and treats an empty picker as human review", async () => {
+    const router = new ApprovalModelRouter("https://gateway.invalid/v1", "http://localhost:8899");
+    const runtime = new CodexRuntime("relay", { defaultCwd: "/tmp", codexHome: "/tmp", defaultSessionsRoot: "/tmp", isShuttingDown: () => false, onChildExit() {}, approvalModelRouter: router });
+    const internal = runtime as any, calls: any[] = [];
+    internal.threadProviders.set("own-thread", "openai");
+    internal.request = async (method: string, params: any) => { calls.push({ method, params }); return { turn: { id: "turn" } }; };
+    try {
+      const start = (approvalModel: string | null) => runtime.dispatchBrowserMessage({ type: "rpc", id: 1, method: "turn/start", params: { threadId: "own-thread", approvalModel, approvalPolicy: "on-request", approvalsReviewer: "auto_review", input: [] } });
+      expect((await start(null)).type).toBe("rpc/result");
+      expect(calls[0].params).toEqual({ threadId: "own-thread", approvalPolicy: "on-request", approvalsReviewer: "user", input: [] });
+      expect((await start("relay-a/codex-auto-review")).type).toBe("rpc/result");
+      expect(calls[1].params.approvalsReviewer).toBe("auto_review");
+      expect(calls[1].params).not.toHaveProperty("approvalModel");
+      expect(router.get("own-thread")).toBe("relay-a/codex-auto-review");
+    } finally { runtime.dispose(); }
+  });
+
+  test("applies the queue's reviewer settings before starting the next turn", async () => {
+    const router = new ApprovalModelRouter("https://gateway.invalid/v1", "http://localhost:8899");
+    const runtime = new CodexRuntime("relay", { defaultCwd: "/tmp", codexHome: "/tmp", defaultSessionsRoot: "/tmp", isShuttingDown: () => false, onChildExit() {}, approvalModelRouter: router });
+    const internal = runtime as any, calls: any[] = [];
+    internal.threadProviders.set("own-thread", "openai");
+    internal.request = async (method: string, params: any) => { calls.push({ method, params }); return {}; };
+    try {
+      const response = await runtime.dispatchBrowserMessage({ type: "rpc", id: 1, method: "thread/queue/start", params: { threadId: "own-thread", queuedSubmissionId: "queued", approvalModel: null, approvalsReviewer: "user", approvalPolicy: "on-request", permissions: null } });
+      expect(response.type).toBe("rpc/result");
+      expect(calls).toEqual([
+        { method: "thread/settings/update", params: { threadId: "own-thread", approvalsReviewer: "user", approvalPolicy: "on-request", permissions: null } },
+        { method: "thread/queue/start", params: { threadId: "own-thread", queuedSubmissionId: "queued" } },
+      ]);
+    } finally { runtime.dispose(); }
+  });
+
+  test("rejects model routing on an unsupported runtime before sending anything", async () => {
+    const runtime = threadActionRuntime();
+    (runtime as any).request = async () => { throw new Error("request should not be sent"); };
+    const response = await runtime.dispatchBrowserMessage({ type: "rpc", id: 1, method: "turn/start", params: { threadId: "own-thread", approvalModel: "reviewer" } });
+    expect(response.type).toBe("rpc/error");
+    expect(response.error).toContain("routing is unavailable");
+  });
+
   test("passes validated rename and delete requests to app-server", async () => {
     const runtime = threadActionRuntime();
     const calls: Array<{ method: string; params: any }> = [];

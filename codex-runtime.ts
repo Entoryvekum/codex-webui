@@ -9,6 +9,7 @@ import { rpcErrorPayload } from "./public/bridge-errors.js";
 import { resolveSafeRegularFile, isAllowedBrowserRpcMethod } from "./server-security.js";
 import { LiveSessionStore } from "./live-session-service.js";
 import { createAccountIdentityLoader, resolveAccountIdentity, type AccountIdentity } from "./profile-service.js";
+import { normalizeApprovalModel, type ApprovalModelRouter } from "./approval-model-router.js";
 
 type PendingRequest = {
   resolve: (value: any) => void;
@@ -22,6 +23,8 @@ type CodexRuntimeOptions = {
   isShuttingDown: () => boolean;
   onChildExit: () => void;
   cleanup?: () => void;
+  approvalModelRouter?: ApprovalModelRouter;
+  codexArgs?: string[];
 };
 
 export class CodexRuntime {
@@ -56,9 +59,11 @@ export class CodexRuntime {
     return Boolean(this.codex && this.codex.exitCode === null);
   }
 
+  get approvalModelRouting() { return Boolean(this.options.approvalModelRouter); }
+
   start() {
     if (this.options.isShuttingDown() || this.hasProcess) return;
-    const child = spawn("codex", codexAppServerArgs(), {
+    const child = spawn("codex", [...codexAppServerArgs(), ...(this.options.codexArgs || [])], {
       cwd: this.options.defaultCwd,
       env: { ...process.env, CODEX_HOME: this.options.codexHome },
       stdio: ["pipe", "pipe", "pipe"],
@@ -133,6 +138,7 @@ export class CodexRuntime {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.options.approvalModelRouter?.dispose();
     this.options.cleanup?.();
   }
 
@@ -179,6 +185,17 @@ export class CodexRuntime {
         if (!isAllowedBrowserRpcMethod(message.method)) throw new Error("RPC method is not available to browser clients");
         const method = message.method;
         let params = message.params || {};
+        const hasApprovalModel = Object.hasOwn(params, "approvalModel");
+        const approvalModel = hasApprovalModel ? normalizeApprovalModel(params.approvalModel) : null;
+        if (hasApprovalModel) {
+          if (!["thread/start", "thread/resume", "turn/start", "thread/queue/start"].includes(method)) throw new Error("Approval model is not supported for this request");
+          if (approvalModel && !this.options.approvalModelRouter) throw new Error("Approval model routing is unavailable for this provider");
+          const { approvalModel: _model, ...nativeParams } = params;
+          params = nativeParams;
+          // An empty picker explicitly means human review, including clients
+          // that accidentally keep the auto_review reviewer on their request.
+          if (!approvalModel && params.approvalsReviewer === "auto_review") params.approvalsReviewer = "user";
+        }
         if (method === "thread/list") params = { ...params, modelProviders: [this.modelProvider] };
         if (method === "thread/start" || method === "thread/resume" || method === "thread/fork") params = { ...params, modelProvider: this.modelProvider };
         if (["thread/resume", "thread/fork", "thread/revert", "thread/name/set", "thread/delete", "thread/queue/add", "thread/queue/list", "thread/queue/start", "thread/turns/list", "turn/start", "turn/steer", "turn/interrupt", "host/thread/live"].includes(method)) {
@@ -189,10 +206,21 @@ export class CodexRuntime {
           if (!name || name.length > 110) throw new Error("Thread name must be between 1 and 110 characters");
           params = { threadId: params.threadId, name };
         }
+        if (method === "thread/queue/start" && hasApprovalModel) {
+          const settings: any = { threadId: params.threadId };
+          for (const key of ["approvalPolicy", "approvalsReviewer", "sandboxPolicy", "permissions"]) {
+            if (Object.hasOwn(params, key)) { settings[key] = params[key]; delete params[key]; }
+          }
+          if (Object.keys(settings).length > 1) await this.request("thread/settings/update", settings);
+        }
+        if (method === "turn/start" || method === "thread/queue/start") {
+          this.options.approvalModelRouter?.set(params.threadId, approvalModel);
+        }
         const result = message.method === "host/thread/live"
           ? await this.readLiveThread(params.threadId)
           : await this.request(message.method, params);
         if (method === "thread/delete") {
+          this.options.approvalModelRouter?.forget(params.threadId);
           this.threadPaths.delete(params.threadId);
           this.threadProviders.delete(params.threadId);
         }

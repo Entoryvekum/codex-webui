@@ -102,6 +102,14 @@
               <div class="model-menu" id="modelMenu" role="menu" hidden></div>
               <select id="effortSelect" class="sr-only" aria-label="Reasoning effort"><option value="medium">medium</option></select>
             </div>
+            <div class="model-picker approval-model-picker" id="approvalModelPicker" hidden>
+              <button type="button" class="composer-text-button" id="approvalModelButton" aria-label="Approval model" aria-haspopup="menu" aria-expanded="false"><span class="icon-slot" data-icon="shield"></span><span id="approvalModelLabel">None</span><span class="icon-slot chevron" data-icon="chevronDown"></span></button>
+              <div class="model-menu approval-model-menu" id="approvalModelMenu" role="menu" aria-label="Approval model" hidden>
+                <div class="model-menu-title-row"><span class="model-menu-title">Approval model</span></div>
+                <input id="approvalModelSearch" class="approval-model-search" type="text" placeholder="Model name or route" aria-label="Model name or route" autocomplete="off">
+                <div class="model-menu-list" id="approvalModelOptions"></div>
+              </div>
+            </div>
           </div>
           <div class="composer-right">
             <span class="context-usage" id="contextUsage" role="img" tabindex="0" aria-label="Context usage" hidden>

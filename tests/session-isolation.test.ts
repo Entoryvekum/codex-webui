@@ -46,7 +46,7 @@ async function createTab(transport:string,threadId:string,handleRpc?:(payload:an
     const url=new URL(resource,window.location.href);
     if(url.pathname==='/api/rpc')return Response.json(await rpcResult(JSON.parse(options.body)));
     if(url.pathname==='/api/codex/respond'){const payload=JSON.parse(options.body);return Response.json(await rpcResult({...payload,type:payload.error?'codex/error':'codex/response'}))}
-    if(url.pathname==='/api/config')return Response.json({home:'/tmp',defaultCwd:'/tmp/shared-project'});
+    if(url.pathname==='/api/config')return Response.json({home:'/tmp',defaultCwd:'/tmp/shared-project',approvalModelRouting:true});
     if(url.pathname==='/api/account'&&tabOptions.account)return tabOptions.account();
     return Response.json({});
   };
@@ -219,7 +219,10 @@ describe('relay auto-review',()=>{
       expect(first.calls).toHaveLength(previousCalls);
       expect(first.document.querySelector('[data-permission-mode="guardian-approvals"]')).not.toBeNull();
       first.document.querySelector('[data-permission-mode="guardian-approvals"]').click();
-      expect(first.api.permissionThreadPolicy()).toEqual({approvalPolicy:'on-request',approvalsReviewer:'auto_review',sandbox:'workspace-write'});
+      expect(first.api.permissionThreadPolicy()).toEqual({approvalModel:null,approvalPolicy:'on-request',approvalsReviewer:'user',sandbox:'workspace-write'});
+      expect(first.document.querySelector('#approvalModelPicker').hidden).toBe(false);
+      first.api.chooseApprovalModel('relay-a/codex-auto-review');
+      expect(first.api.permissionThreadPolicy()).toEqual({approvalModel:'relay-a/codex-auto-review',approvalPolicy:'on-request',approvalsReviewer:'auto_review',sandbox:'workspace-write'});
       expect(first.api.permissionTurnPolicy('/tmp').sandboxPolicy.type).toBe('workspaceWrite');
       expect(first.api.permissionTurnPolicy('/tmp').approvalsReviewer).toBe('auto_review');
       expect(first.api.permissionTurnPolicy('/tmp').approvalPolicy).toBe('on-request');
@@ -268,7 +271,7 @@ describe('relay auto-review',()=>{
       tab.api.setPermissionVisibility('autoReview',true);
       expect(tab.document.querySelector('[data-permission-mode="guardian-approvals"]')).not.toBeNull();
       expect(tab.api.state.permissionMode).toBe('codex-profile-default');
-      expect(tab.api.permissionThreadPolicy()).toEqual({});
+      expect(tab.api.permissionThreadPolicy()).toEqual({approvalModel:null});
     }finally{tab.dom.window.close()}
   },30000);
 
@@ -280,6 +283,60 @@ describe('relay auto-review',()=>{
       expect(tab.document.querySelector('[data-permission-mode="guardian-approvals"]')).not.toBeNull();
       tab.api.setPermissionMode('guardian-approvals');
       expect(tab.api.permissionThreadPolicy().approvalsReviewer).toBe('auto_review');
+    }finally{tab.dom.window.close()}
+  },30000);
+});
+
+describe('approval model picker',()=>{
+  const visibilityKey='codex-webui-permission-auto-review',modelKey='codex-webui-approval-model';
+  test('shows beside the main model only for API auto-review and clears back to human review',async()=>{
+    const tab=await createTab('ws','picker',undefined,{storage:{[visibilityKey]:'true'}});
+    try{
+      tab.api.renderAccount({type:'apiKey'});
+      expect(tab.document.querySelector('#approvalModelPicker').hidden).toBe(true);
+      tab.api.setPermissionMode('guardian-approvals');
+      expect(tab.document.querySelector('#modelPicker').nextElementSibling.id).toBe('approvalModelPicker');
+      expect(tab.document.querySelector('#approvalModelPicker').hidden).toBe(false);
+      expect(tab.document.querySelector('#approvalModelLabel').textContent).toBe('None');
+      expect(tab.api.permissionTurnPolicy('/tmp').approvalsReviewer).toBe('user');
+      const previousModel=tab.api.state.selectedModel,calls=tab.calls.length;
+      tab.document.querySelector('#approvalModelButton').click();
+      const search=tab.document.querySelector('#approvalModelSearch');
+      search.value='relay-a/codex-auto-review';search.dispatchEvent(new tab.dom.window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+      expect(tab.api.permissionTurnPolicy('/tmp')).toMatchObject({approvalModel:'relay-a/codex-auto-review',approvalsReviewer:'auto_review'});
+      expect(tab.api.state.selectedModel).toBe(previousModel);expect(tab.calls).toHaveLength(calls);
+      tab.document.querySelector('#approvalModelButton').click();
+      tab.document.querySelector('[data-approval-model=""]').click();
+      expect(tab.api.permissionTurnPolicy('/tmp')).toMatchObject({approvalModel:null,approvalsReviewer:'user'});
+      expect(tab.dom.window.localStorage.getItem(modelKey)).toBeNull();
+      tab.api.setPermissionMode('full-access');expect(tab.document.querySelector('#approvalModelPicker').hidden).toBe(true);
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  test('subscription auto-review ignores saved API model choices and hides the picker',async()=>{
+    const tab=await createTab('sse','subscription-picker',undefined,{storage:{[modelKey]:'relay-a/reviewer'}});
+    try{
+      tab.api.renderAccount({type:'chatgpt'});tab.api.setPermissionMode('guardian-approvals');
+      expect(tab.document.querySelector('#approvalModelPicker').hidden).toBe(true);
+      expect(tab.api.permissionTurnPolicy('/tmp').approvalsReviewer).toBe('auto_review');
+      expect(tab.api.permissionTurnPolicy('/tmp')).not.toHaveProperty('approvalModel');
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  test('scopes remembered model routes to the profile and does not render route text as HTML',async()=>{
+    const key=`${modelKey}:profile:relay-a`,route='<img src=x onerror=alert(1)>/review';
+    const storage={[visibilityKey+':profile:relay-a']:'true',[key]:route,[modelKey]:'other/review'};
+    const tab=await createTab('ws','profile-picker',undefined,{profile:'relay-a',storage});
+    try{
+      tab.api.renderAccount({type:'apiKey'});tab.api.setPermissionMode('guardian-approvals');
+      expect(tab.document.querySelector('#approvalModelLabel').textContent).toBe(route);
+      tab.document.querySelector('#approvalModelButton').click();
+      expect(tab.document.querySelector('#approvalModelMenu img')).toBeNull();
+      tab.api.chooseApprovalModel('new/review');expect(tab.dom.window.localStorage.getItem(key)).toBe('new/review');
+      expect(tab.dom.window.localStorage.getItem(modelKey)).toBe('other/review');
+      tab.api.state.config.approvalModelRouting=false;tab.api.renderAccount({type:'apiKey'});
+      expect(tab.document.querySelector('#approvalModelButton').disabled).toBe(true);
+      expect(tab.api.permissionTurnPolicy('/tmp').approvalsReviewer).toBe('user');
     }finally{tab.dom.window.close()}
   },30000);
 });

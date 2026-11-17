@@ -14,6 +14,7 @@ import { resolveLocalImage } from "./image-service.js";
 import { CodexRuntime } from "./codex-runtime.js";
 import { prepareCodexProfileHome } from "./codex-profile-home.js";
 import { normalizeCodexProfile } from "./profile-routing.js";
+import { ApprovalModelRouter, prepareApprovalModelRouter } from "./approval-model-router.js";
 import {
   createPasswordSession,
   createStoredPassword,
@@ -54,6 +55,10 @@ const fileRoots = [...new Set([...browseRoots, defaultCwd, resolve(tmpdir()), re
 const reviewRoots = [resolve(process.env.CODEX_WEBUI_REVIEW_ROOT || defaultCwd)];
 const terminalSessions = new Map<WebSocket, ReturnType<typeof createTerminalSession>>();
 const runtimes = new Map<string, CodexRuntime>();
+const approvalModelRouters = new Map<string, ApprovalModelRouter>();
+const routingHost = host === "0.0.0.0" ? "127.0.0.1" : host === "::" ? "[::1]" : host.includes(":") ? `[${host}]` : host;
+const modelRouterOrigin = `http://${routingHost}:${port}`;
+function approvalRouter(url: URL) { return approvalModelRouters.get(url.pathname.split("/")[3] || ""); }
 let shuttingDown = false;
 let httpClosed = false;
 
@@ -66,6 +71,8 @@ function codexRuntime(profile: string | null) {
   let runtime = runtimes.get(key);
   if (!runtime) {
     const preparedHome = profile ? prepareCodexProfileHome(codexHome, profile) : null;
+    const approvalRouting = prepareApprovalModelRouter(preparedHome?.path || codexHome, modelRouterOrigin);
+    if (approvalRouting) approvalModelRouters.set(approvalRouting.router.prefix.split("/")[3], approvalRouting.router);
     runtime = new CodexRuntime(profile, {
       defaultCwd,
       codexHome: preparedHome?.path || codexHome,
@@ -73,6 +80,8 @@ function codexRuntime(profile: string | null) {
       isShuttingDown: () => shuttingDown,
       onChildExit: maybeFinishShutdown,
       cleanup: preparedHome?.cleanup,
+      approvalModelRouter: approvalRouting?.router,
+      codexArgs: approvalRouting?.args,
     });
     runtimes.set(key, runtime);
   }
@@ -168,6 +177,11 @@ const server = createServer(async (req, res) => {
     res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
     res.end(JSON.stringify({ error: "Invalid request URL" }));
     return;
+  }
+  if (url.pathname.startsWith("/internal/codex-model/")) {
+    const router = approvalRouter(url);
+    if (router?.matches(url)) { await router.forward(req, res, url); return; }
+    res.writeHead(404); res.end(); return;
   }
   let profile: string | null;
   try { profile = normalizeCodexProfile(url.searchParams.get("profile")); }
@@ -323,7 +337,7 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname === "/api/config") {
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify({ home: homeDir, defaultCwd, reviewRoot: reviewRoots[0], profile }));
+    res.end(JSON.stringify({ home: homeDir, defaultCwd, reviewRoot: reviewRoots[0], profile, approvalModelRouting: codexRuntime(profile).approvalModelRouting }));
     return;
   }
   if (url.pathname === "/api/workspace/context") {
@@ -541,6 +555,12 @@ server.on("upgrade", (req, socket, head) => {
   try { url = new URL(req.url || "/", "http://localhost"); }
   catch { socket.destroy(); return; }
   const pathname = url.pathname;
+  if (pathname.startsWith("/internal/codex-model/")) {
+    const router = approvalRouter(url);
+    if (router?.matches(url)) router.upgrade(req, socket, head, url);
+    else socket.destroy();
+    return;
+  }
   try { normalizeCodexProfile(url.searchParams.get("profile")); }
   catch {
     socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");

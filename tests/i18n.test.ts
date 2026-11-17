@@ -39,6 +39,7 @@ describe("WebUI i18n", () => {
     expect(translate("Turn interrupted", "zh-CN")).toBe("本轮已中断");
     expect(translate("Custom (config.toml)", "zh-CN")).toBe("自定义（config.toml）");
     expect(translate("Profile defaults", "zh-CN")).toBe("配置方案默认值");
+    expect(translate("Show “Approve for me” if your provider supports codex-auto-review", "zh-CN")).toBe("服务商支持 codex-auto-review 时，可开启以显示“代我审批”");
     expect(translate("Profile: bifrost", "zh-CN")).toBe("配置方案：bifrost");
     expect(translate("Use permissions from bifrost.config.toml", "zh-CN")).toBe("使用 bifrost.config.toml 中的权限设置");
     expect(translate("Unrestricted access to the internet and any file on your computer", "zh-CN")).toBe("不受限制地访问互联网和此电脑上的任意文件");

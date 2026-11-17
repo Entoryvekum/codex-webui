@@ -187,6 +187,7 @@ Object.assign(ZH_CN, {
   "Permissions": "权限",
   "Auto-review": "代我审批",
   "Show “Approve for me” in the composer": "在输入框中显示“代我审批”",
+  "Show “Approve for me” if your provider supports codex-auto-review": "服务商支持 codex-auto-review 时，可开启以显示“代我审批”",
   "Full access": "完全访问权限",
   "Show unrestricted access in the composer": "在输入框中显示不受限制的访问权限",
   "Selected mode": "所选模式",

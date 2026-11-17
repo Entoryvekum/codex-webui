@@ -165,6 +165,8 @@ describe('remembered approval mode',()=>{
       tab.api.renderAccount({type:'apiKey'});
       expect(tab.api.state.permissionMode).toBe('default');expect(tab.api.permissionThreadPolicy().approvalsReviewer).toBe('user');
       expect(tab.document.querySelector('[data-permission-mode="guardian-approvals"]')).toBeNull();
+      expect(tab.document.querySelector('#settingsAutoReviewRow').hidden).toBe(false);
+      expect(tab.document.querySelector('#settingsAutoReviewToggle').checked).toBe(false);
       expect(tab.dom.window.localStorage.getItem(storageKey)).toBe('guardian-approvals');
     }finally{tab.dom.window.close()}
   },30000);
@@ -198,6 +200,86 @@ describe('remembered approval mode',()=>{
       expect(tab.api.state.permissionMode).toBe('default');
       tab.api.setPermissionVisibility('fullAccess',true);expect(tab.api.state.permissionMode).toBe('default');
       expect(tab.dom.window.localStorage.getItem(storageKey)).toBe('default');
+    }finally{tab.dom.window.close()}
+  },30000);
+});
+
+describe('relay auto-review',()=>{
+  const visibilityKey='codex-webui-permission-auto-review',modeKey='codex-webui-permission-mode';
+  for(const transport of ['ws','sse'])for(const profile of [undefined,'relay'])test(`${transport} opts in and restores auto-review for ${profile||'default configuration'}`,async()=>{
+    const key=(name:string)=>profile?`${name}:profile:${profile}`:name;
+    const first=await createTab(transport,'relay-review',undefined,{profile});
+    let storage:Record<string,string>;
+    try{
+      first.api.renderAccount({type:'apiKey'});
+      const previousMode=first.api.state.permissionMode,previousCalls=first.calls.length;
+      const toggle=first.document.querySelector('#settingsAutoReviewToggle');
+      toggle.checked=true;toggle.dispatchEvent(new first.dom.window.Event('change'));
+      expect(first.api.state.permissionMode).toBe(previousMode);
+      expect(first.calls).toHaveLength(previousCalls);
+      expect(first.document.querySelector('[data-permission-mode="guardian-approvals"]')).not.toBeNull();
+      first.document.querySelector('[data-permission-mode="guardian-approvals"]').click();
+      expect(first.api.permissionThreadPolicy()).toEqual({approvalPolicy:'on-request',approvalsReviewer:'auto_review',sandbox:'workspace-write'});
+      expect(first.api.permissionTurnPolicy('/tmp').sandboxPolicy.type).toBe('workspaceWrite');
+      expect(first.api.permissionTurnPolicy('/tmp').approvalsReviewer).toBe('auto_review');
+      expect(first.api.permissionTurnPolicy('/tmp').approvalPolicy).toBe('on-request');
+      storage=Object.fromEntries(Object.entries(first.dom.window.localStorage));
+      expect(storage[key(visibilityKey)]).toBe('true');expect(storage[key(modeKey)]).toBe('guardian-approvals');
+    }finally{first.dom.window.close()}
+    let releaseAccount!:(value:Response)=>void;
+    const account=new Promise<Response>(resolve=>{releaseAccount=resolve});
+    const second=await createTab(transport,'relay-review',undefined,{profile,storage,account:()=>account});
+    try{
+      await second.api.loadInitial();await flushUi();
+      expect(second.api.state.permissionMode).toBe('guardian-approvals');
+      releaseAccount(Response.json({type:'apiKey'}));await flushUi();
+      expect(second.api.state.permissionMode).toBe('guardian-approvals');
+      expect(second.document.querySelector('#settingsAutoReviewRow').hidden).toBe(false);
+      expect(second.document.querySelector('#settingsAutoReviewToggle').checked).toBe(true);
+      expect(second.document.querySelector('[data-permission-mode="guardian-approvals"]').getAttribute('aria-checked')).toBe('true');
+      expect(second.api.permissionTurnPolicy('/tmp').approvalsReviewer).toBe('auto_review');
+    }finally{releaseAccount(Response.json({type:'apiKey'}));await flushUi();second.dom.window.close()}
+  },30000);
+
+  test('provider opt-in stays within its profile',async()=>{
+    const storage={[visibilityKey]:'true',[`${visibilityKey}:profile:relay-a`]:'true',[`${modeKey}:profile:relay-a`]:'guardian-approvals'};
+    const tab=await createTab('ws','other-relay',undefined,{profile:'relay-b',storage});
+    try{
+      tab.api.renderAccount({type:'apiKey'});
+      expect(tab.document.querySelector('#settingsAutoReviewToggle').checked).toBe(false);
+      expect(tab.document.querySelector('[data-permission-mode="guardian-approvals"]')).toBeNull();
+      expect(tab.api.state.permissionMode).toBe('codex-profile-default');
+      tab.api.setPermissionVisibility('autoReview',true);
+      expect(tab.dom.window.localStorage.getItem(`${visibilityKey}:profile:relay-b`)).toBe('true');
+      expect(tab.dom.window.localStorage.getItem(`${modeKey}:profile:relay-a`)).toBe('guardian-approvals');
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  test('disabling relay auto-review deselects it and enabling it again does not select it',async()=>{
+    const profile='relay',key=`${visibilityKey}:profile:${profile}`,selectedKey=`${modeKey}:profile:${profile}`;
+    const tab=await createTab('sse','disable-review',undefined,{profile,storage:{[key]:'true',[selectedKey]:'guardian-approvals'}});
+    try{
+      tab.api.renderAccount({type:'apiKey'});expect(tab.api.state.permissionMode).toBe('guardian-approvals');
+      tab.api.setPermissionVisibility('autoReview',false);
+      expect(tab.api.state.permissionMode).toBe('codex-profile-default');
+      expect(tab.document.querySelector('[data-permission-mode="guardian-approvals"]')).toBeNull();
+      expect(tab.dom.window.localStorage.getItem(key)).toBe('false');
+      expect(tab.dom.window.localStorage.getItem(selectedKey)).toBeNull();
+      tab.api.setPermissionVisibility('autoReview',true);
+      expect(tab.document.querySelector('[data-permission-mode="guardian-approvals"]')).not.toBeNull();
+      expect(tab.api.state.permissionMode).toBe('codex-profile-default');
+      expect(tab.api.permissionThreadPolicy()).toEqual({});
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  test('subscription accounts retain the built-in option without provider opt-in',async()=>{
+    const tab=await createTab('ws','subscription-review',undefined,{storage:{[visibilityKey]:'false'}});
+    try{
+      tab.api.renderAccount({type:'chatgpt'});
+      expect(tab.document.querySelector('#settingsAutoReviewRow').hidden).toBe(true);
+      expect(tab.document.querySelector('[data-permission-mode="guardian-approvals"]')).not.toBeNull();
+      tab.api.setPermissionMode('guardian-approvals');
+      expect(tab.api.permissionThreadPolicy().approvalsReviewer).toBe('auto_review');
     }finally{tab.dom.window.close()}
   },30000);
 });

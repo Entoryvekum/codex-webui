@@ -165,6 +165,8 @@ The WebUI handles app-server requests instead of drawing fake approval cards:
 - `item/fileChange/requestApproval`
 - `item/permissions/requestApproval`
 
+**Approve for me** is available automatically for ChatGPT subscription accounts. If your API provider or gateway supports `codex-auto-review`, enable **Settings → General → Permissions → Auto-review**, then select **Approve for me** below the composer. The option and selected mode are remembered separately for each profile. Enabling the option does not switch modes or probe the provider; review requests are handled by the native Codex runtime.
+
 Review data is driven by `turn/diff/updated`. Unified diffs are parsed into files and hunks, and the Review panel supports:
 
 - Unified / Split view

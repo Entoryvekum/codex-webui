@@ -16,8 +16,9 @@ if(!build.success)throw new Error(`UI test build failed: ${build.logs.join('\n')
 const source=await build.outputs[0].text();
 const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
 
-async function createTab(transport:string,threadId:string,handleRpc?:(payload:any)=>any){
-  const dom=new JSDOM(html,{url:'http://codex-webui.test/',runScripts:'outside-only'});
+async function createTab(transport:string,threadId:string,handleRpc?:(payload:any)=>any,tabOptions:{storage?:Record<string,string>;profile?:string;account?:()=>Promise<Response>}={}){
+  const url=new URL('http://codex-webui.test/');if(tabOptions.profile)url.searchParams.set('profile',tabOptions.profile);
+  const dom=new JSDOM(html,{url:url.href,runScripts:'outside-only'});
   const window=dom.window as any,calls:any[]=[];
   let socket:any,events:any;
   const rpcResult=async(payload:any)=>{
@@ -46,9 +47,11 @@ async function createTab(transport:string,threadId:string,handleRpc?:(payload:an
     if(url.pathname==='/api/rpc')return Response.json(await rpcResult(JSON.parse(options.body)));
     if(url.pathname==='/api/codex/respond'){const payload=JSON.parse(options.body);return Response.json(await rpcResult({...payload,type:payload.error?'codex/error':'codex/response'}))}
     if(url.pathname==='/api/config')return Response.json({home:'/tmp',defaultCwd:'/tmp/shared-project'});
+    if(url.pathname==='/api/account'&&tabOptions.account)return tabOptions.account();
     return Response.json({});
   };
   window.localStorage.setItem('codex-webui-locale','en');
+  for(const [key,value]of Object.entries(tabOptions.storage||{}))window.localStorage.setItem(key,value);
   window.eval(source);
   for(let i=0;i<5;i++)await Promise.resolve();
   const api=window.__codexWebuiDebug;
@@ -108,6 +111,96 @@ describe('same-project session isolation',()=>{
 });
 
 async function flushUi(){for(let i=0;i<60;i++)await Promise.resolve()}
+
+describe('remembered approval mode',()=>{
+  const storageKey='codex-webui-permission-mode';
+  for(const transport of ['ws','sse'])for(const mode of ['default','guardian-approvals'])test(`${transport} restores ${mode} across refresh after delayed account loading`,async()=>{
+    const first=await createTab(transport,'remember-mode');
+    let storage:Record<string,string>;
+    try{
+      first.api.renderAccount({type:'chatgpt'});first.api.setPermissionMode(mode);
+      storage=Object.fromEntries(Object.entries(first.dom.window.localStorage));
+      expect(storage[storageKey]).toBe(mode);
+    }finally{first.dom.window.close()}
+    let releaseAccount!:(value:Response)=>void;
+    const account=new Promise<Response>(resolve=>{releaseAccount=resolve});
+    const second=await createTab(transport,'remember-mode',undefined,{storage,account:()=>account});
+    try{
+      await second.api.loadInitial();await flushUi();
+      expect(second.dom.window.localStorage.getItem(storageKey)).toBe(mode);
+      releaseAccount(Response.json({type:'chatgpt'}));await flushUi();
+      expect(second.api.state.account).toMatchObject({type:'chatgpt'});
+      expect(second.api.state.permissionMode).toBe(mode);
+      expect(second.api.selectedPermission().approvalsReviewer).toBe(mode==='guardian-approvals'?'auto_review':'user');
+      expect(second.document.querySelector(`[data-permission-mode="${mode}"]`).getAttribute('aria-checked')).toBe('true');
+    }finally{releaseAccount(Response.json({type:'chatgpt'}));await flushUi();second.dom.window.close()}
+  },30000);
+
+  test('an explicit new choice wins over the saved mode while account loading is pending',async()=>{
+    let releaseAccount!:(value:Response)=>void;
+    const account=new Promise<Response>(resolve=>{releaseAccount=resolve});
+    const tab=await createTab('sse','new-choice',undefined,{storage:{[storageKey]:'guardian-approvals'},account:()=>account});
+    try{
+      await tab.api.loadInitial();tab.api.setPermissionMode('default');
+      releaseAccount(Response.json({type:'chatgpt'}));await flushUi();
+      expect(tab.api.state.permissionMode).toBe('default');expect(tab.api.permissionTurnPolicy('/tmp').approvalsReviewer).toBe('user');
+      expect(tab.dom.window.localStorage.getItem(storageKey)).toBe('default');
+    }finally{releaseAccount(Response.json({type:'chatgpt'}));await flushUi();tab.dom.window.close()}
+  },30000);
+
+  test('account lookup failures preserve the preference and retry restores it',async()=>{
+    let available=false;
+    const tab=await createTab('ws','account-retry',undefined,{storage:{[storageKey]:'guardian-approvals'},account:async()=>{if(!available)throw new TypeError('Offline');return Response.json({type:'chatgpt'})}});
+    try{
+      await tab.api.loadInitial();await flushUi();
+      expect(tab.api.state.permissionMode).toBe('default');expect(tab.dom.window.localStorage.getItem(storageKey)).toBe('guardian-approvals');
+      available=true;await tab.api.loadInitial(true);await flushUi();
+      expect(tab.api.state.permissionMode).toBe('guardian-approvals');expect(tab.api.permissionThreadPolicy().approvalsReviewer).toBe('auto_review');
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  test('API accounts keep the effective user approval policy without erasing the saved choice',async()=>{
+    const tab=await createTab('ws','api-mode',undefined,{storage:{[storageKey]:'guardian-approvals'}});
+    try{
+      tab.api.renderAccount({type:'apiKey'});
+      expect(tab.api.state.permissionMode).toBe('default');expect(tab.api.permissionThreadPolicy().approvalsReviewer).toBe('user');
+      expect(tab.document.querySelector('[data-permission-mode="guardian-approvals"]')).toBeNull();
+      expect(tab.dom.window.localStorage.getItem(storageKey)).toBe('guardian-approvals');
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  test('custom permission profiles restore after loading and blocked profiles still fall back',async()=>{
+    const mode='profile:team-safe',tab=await createTab('ws','custom-permissions',undefined,{storage:{[storageKey]:mode}});
+    try{
+      expect(tab.dom.window.localStorage.getItem(storageKey)).toBe(mode);
+      tab.api.setPermissionProfiles([{id:'team-safe'}]);expect(tab.api.state.permissionMode).toBe(mode);
+      expect(tab.api.permissionTurnPolicy('/tmp').permissions).toBe('team-safe');
+      tab.api.setPermissionProfiles([{id:'team-safe',allowed:false}]);expect(tab.api.state.permissionMode).toBe('default');
+      expect(tab.dom.window.localStorage.getItem(storageKey)).toBe(mode);
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  test('Codex profiles remember their own selection independently',async()=>{
+    const key=`${storageKey}:profile:test-profile`;
+    const tab=await createTab('sse','profile-mode',undefined,{profile:'test-profile',storage:{[storageKey]:'guardian-approvals',[key]:'default'}});
+    try{
+      tab.api.renderAccount({type:'chatgpt'});expect(tab.api.state.permissionMode).toBe('default');
+      tab.api.setPermissionMode('guardian-approvals');expect(tab.dom.window.localStorage.getItem(key)).toBe('guardian-approvals');
+      tab.api.setPermissionMode('default');expect(tab.dom.window.localStorage.getItem(key)).toBe('default');
+      expect(tab.dom.window.localStorage.getItem(storageKey)).toBe('guardian-approvals');
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  test('explicitly hiding full access keeps it deselected after enabling the option again',async()=>{
+    const tab=await createTab('ws','hide-full-access');
+    try{
+      tab.api.setPermissionMode('full-access');tab.api.setPermissionVisibility('fullAccess',false);
+      expect(tab.api.state.permissionMode).toBe('default');
+      tab.api.setPermissionVisibility('fullAccess',true);expect(tab.api.state.permissionMode).toBe('default');
+      expect(tab.dom.window.localStorage.getItem(storageKey)).toBe('default');
+    }finally{tab.dom.window.close()}
+  },30000);
+});
 
 describe('copy assistant responses',()=>{
   test('copies the selected response Markdown beside Fork while another turn is running',async()=>{

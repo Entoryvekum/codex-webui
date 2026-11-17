@@ -165,7 +165,7 @@ The WebUI handles app-server requests instead of drawing fake approval cards:
 - `item/fileChange/requestApproval`
 - `item/permissions/requestApproval`
 
-**Approve for me** is available automatically for ChatGPT subscription accounts. If your API provider or gateway supports `codex-auto-review`, enable **Settings → General → Permissions → Auto-review**, then select **Approve for me** below the composer. The option and selected mode are remembered separately for each profile. Enabling the option does not switch modes or probe the provider; review requests are handled by the native Codex runtime.
+**Approve for me** is available automatically for ChatGPT subscription accounts and API/gateway profiles with approval-model routing enabled. Select it directly below the composer; these profiles do not require a separate settings opt-in. Showing the option does not switch the current mode or probe the provider. Permissions default to **Ask for approval**, including named profiles; an explicitly saved mode is restored separately for each profile. Review requests are handled by the native Codex runtime.
 
 API accounts also get an **Approval model** picker immediately to the right of the main model when **Approve for me** is selected. It defaults to **None**, which keeps requesting human approval. Select a model or enter its exact gateway route (for example, `relay-a/codex-auto-review`) to enable native automatic review. The choice is remembered per profile and applies to subsequent turns. Subscription accounts keep their native reviewer and do not show this picker.
 

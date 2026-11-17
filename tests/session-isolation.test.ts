@@ -114,6 +114,17 @@ async function flushUi(){for(let i=0;i<60;i++)await Promise.resolve()}
 
 describe('remembered approval mode',()=>{
   const storageKey='codex-webui-permission-mode';
+  for(const savedMode of [undefined,'codex-profile-default'])test(`profiles use explicit human approval with ${savedMode||'no'} saved mode`,async()=>{
+    const tab=await createTab('ws','profile-default',undefined,{profile:'bifrost',storage:savedMode?{[`${storageKey}:profile:bifrost`]:savedMode}:{}});
+    try{
+      expect(tab.api.state.permissionMode).toBe('default');
+      expect(tab.document.querySelector('#modeButton .control-label').textContent).toBe('Ask for approval');
+      expect([...tab.document.querySelectorAll('[data-permission-mode]')].map((button:any)=>button.dataset.permissionMode)).toEqual(['default','guardian-approvals','full-access']);
+      expect(tab.api.permissionThreadPolicy()).toEqual({approvalModel:null,approvalPolicy:'on-request',approvalsReviewer:'user',sandbox:'workspace-write'});
+      expect(tab.api.permissionTurnPolicy('/tmp')).toMatchObject({approvalsReviewer:'user',approvalPolicy:'on-request',sandboxPolicy:{type:'workspaceWrite'}});
+    }finally{tab.dom.window.close()}
+  },30000);
+
   for(const transport of ['ws','sse'])for(const mode of ['default','guardian-approvals'])test(`${transport} restores ${mode} across refresh after delayed account loading`,async()=>{
     const first=await createTab(transport,'remember-mode',undefined,{approvalModelRouting:false});
     let storage:Record<string,string>;
@@ -159,14 +170,15 @@ describe('remembered approval mode',()=>{
     }finally{tab.dom.window.close()}
   },30000);
 
-  test('API accounts keep the effective user approval policy without erasing the saved choice',async()=>{
+  test('API accounts restore the saved mode without opt-in and keep human review until a model is selected',async()=>{
     const tab=await createTab('ws','api-mode',undefined,{storage:{[storageKey]:'guardian-approvals'}});
     try{
       tab.api.renderAccount({type:'apiKey'});
-      expect(tab.api.state.permissionMode).toBe('default');expect(tab.api.permissionThreadPolicy().approvalsReviewer).toBe('user');
-      expect(tab.document.querySelector('[data-permission-mode="guardian-approvals"]')).toBeNull();
-      expect(tab.document.querySelector('#settingsAutoReviewRow').hidden).toBe(false);
-      expect(tab.document.querySelector('#settingsAutoReviewToggle').checked).toBe(false);
+      expect(tab.api.state.permissionMode).toBe('guardian-approvals');expect(tab.api.permissionThreadPolicy().approvalsReviewer).toBe('user');
+      expect(tab.document.querySelector('[data-permission-mode="guardian-approvals"]').getAttribute('aria-checked')).toBe('true');
+      expect(tab.document.querySelector('#approvalModelPicker').hidden).toBe(false);
+      expect(tab.document.querySelector('#settingsAutoReviewRow').hidden).toBe(true);
+      expect(tab.document.querySelector('#settingsAutoReviewToggle').checked).toBe(true);
       expect(tab.dom.window.localStorage.getItem(storageKey)).toBe('guardian-approvals');
     }finally{tab.dom.window.close()}
   },30000);
@@ -206,18 +218,17 @@ describe('remembered approval mode',()=>{
 
 describe('relay auto-review',()=>{
   const visibilityKey='codex-webui-permission-auto-review',modeKey='codex-webui-permission-mode';
-  for(const transport of ['ws','sse'])for(const profile of [undefined,'relay'])test(`${transport} opts in and restores auto-review for ${profile||'default configuration'}`,async()=>{
+  for(const transport of ['ws','sse'])for(const profile of [undefined,'relay'])test(`${transport} offers and restores auto-review without opt-in for ${profile||'default configuration'}`,async()=>{
     const key=(name:string)=>profile?`${name}:profile:${profile}`:name;
     const first=await createTab(transport,'relay-review',undefined,{profile});
     let storage:Record<string,string>;
     try{
-      first.api.renderAccount({type:'apiKey'});
-      const previousMode=first.api.state.permissionMode,previousCalls=first.calls.length;
-      const toggle=first.document.querySelector('#settingsAutoReviewToggle');
-      toggle.checked=true;toggle.dispatchEvent(new first.dom.window.Event('change'));
-      expect(first.api.state.permissionMode).toBe(previousMode);
-      expect(first.calls).toHaveLength(previousCalls);
+      first.api.renderAccount({type:profile?'unknown':'apiKey'});
+      const previousCalls=first.calls.length;
+      expect(first.api.state.permissionMode).toBe('default');
       expect(first.document.querySelector('[data-permission-mode="guardian-approvals"]')).not.toBeNull();
+      expect(first.document.querySelector('#approvalModelPicker').hidden).toBe(true);
+      expect(first.document.querySelector('#settingsAutoReviewRow').hidden).toBe(true);
       first.document.querySelector('[data-permission-mode="guardian-approvals"]').click();
       expect(first.api.permissionThreadPolicy()).toEqual({approvalModel:null,approvalPolicy:'on-request',approvalsReviewer:'user',sandbox:'workspace-write'});
       expect(first.document.querySelector('#approvalModelPicker').hidden).toBe(false);
@@ -226,8 +237,9 @@ describe('relay auto-review',()=>{
       expect(first.api.permissionTurnPolicy('/tmp').sandboxPolicy.type).toBe('workspaceWrite');
       expect(first.api.permissionTurnPolicy('/tmp').approvalsReviewer).toBe('auto_review');
       expect(first.api.permissionTurnPolicy('/tmp').approvalPolicy).toBe('on-request');
+      expect(first.calls).toHaveLength(previousCalls);
       storage=Object.fromEntries(Object.entries(first.dom.window.localStorage));
-      expect(storage[key(visibilityKey)]).toBe('true');expect(storage[key(modeKey)]).toBe('guardian-approvals');
+      expect(storage[key(visibilityKey)]).toBeUndefined();expect(storage[key(modeKey)]).toBe('guardian-approvals');
     }finally{first.dom.window.close()}
     let releaseAccount!:(value:Response)=>void;
     const account=new Promise<Response>(resolve=>{releaseAccount=resolve});
@@ -237,41 +249,41 @@ describe('relay auto-review',()=>{
       expect(second.api.state.permissionMode).toBe('guardian-approvals');
       releaseAccount(Response.json({type:'apiKey'}));await flushUi();
       expect(second.api.state.permissionMode).toBe('guardian-approvals');
-      expect(second.document.querySelector('#settingsAutoReviewRow').hidden).toBe(false);
+      expect(second.document.querySelector('#settingsAutoReviewRow').hidden).toBe(true);
       expect(second.document.querySelector('#settingsAutoReviewToggle').checked).toBe(true);
       expect(second.document.querySelector('[data-permission-mode="guardian-approvals"]').getAttribute('aria-checked')).toBe('true');
       expect(second.api.permissionTurnPolicy('/tmp').approvalsReviewer).toBe('auto_review');
     }finally{releaseAccount(Response.json({type:'apiKey'}));await flushUi();second.dom.window.close()}
   },30000);
 
-  test('provider opt-in stays within its profile',async()=>{
+  test('legacy provider opt-in stays within its profile when routing is unavailable',async()=>{
     const storage={[visibilityKey]:'true',[`${visibilityKey}:profile:relay-a`]:'true',[`${modeKey}:profile:relay-a`]:'guardian-approvals'};
-    const tab=await createTab('ws','other-relay',undefined,{profile:'relay-b',storage});
+    const tab=await createTab('ws','other-relay',undefined,{profile:'relay-b',storage,approvalModelRouting:false});
     try{
       tab.api.renderAccount({type:'apiKey'});
       expect(tab.document.querySelector('#settingsAutoReviewToggle').checked).toBe(false);
       expect(tab.document.querySelector('[data-permission-mode="guardian-approvals"]')).toBeNull();
-      expect(tab.api.state.permissionMode).toBe('codex-profile-default');
+      expect(tab.api.state.permissionMode).toBe('default');
       tab.api.setPermissionVisibility('autoReview',true);
       expect(tab.dom.window.localStorage.getItem(`${visibilityKey}:profile:relay-b`)).toBe('true');
       expect(tab.dom.window.localStorage.getItem(`${modeKey}:profile:relay-a`)).toBe('guardian-approvals');
     }finally{tab.dom.window.close()}
   },30000);
 
-  test('disabling relay auto-review deselects it and enabling it again does not select it',async()=>{
+  test('disabling legacy auto-review deselects it and enabling it again does not select it',async()=>{
     const profile='relay',key=`${visibilityKey}:profile:${profile}`,selectedKey=`${modeKey}:profile:${profile}`;
-    const tab=await createTab('sse','disable-review',undefined,{profile,storage:{[key]:'true',[selectedKey]:'guardian-approvals'}});
+    const tab=await createTab('sse','disable-review',undefined,{profile,storage:{[key]:'true',[selectedKey]:'guardian-approvals'},approvalModelRouting:false});
     try{
       tab.api.renderAccount({type:'apiKey'});expect(tab.api.state.permissionMode).toBe('guardian-approvals');
       tab.api.setPermissionVisibility('autoReview',false);
-      expect(tab.api.state.permissionMode).toBe('codex-profile-default');
+      expect(tab.api.state.permissionMode).toBe('default');
       expect(tab.document.querySelector('[data-permission-mode="guardian-approvals"]')).toBeNull();
       expect(tab.dom.window.localStorage.getItem(key)).toBe('false');
-      expect(tab.dom.window.localStorage.getItem(selectedKey)).toBeNull();
+      expect(tab.dom.window.localStorage.getItem(selectedKey)).toBe('default');
       tab.api.setPermissionVisibility('autoReview',true);
       expect(tab.document.querySelector('[data-permission-mode="guardian-approvals"]')).not.toBeNull();
-      expect(tab.api.state.permissionMode).toBe('codex-profile-default');
-      expect(tab.api.permissionThreadPolicy()).toEqual({approvalModel:null});
+      expect(tab.api.state.permissionMode).toBe('default');
+      expect(tab.api.permissionThreadPolicy()).toEqual({approvalModel:null,approvalPolicy:'on-request',approvalsReviewer:'user',sandbox:'workspace-write'});
     }finally{tab.dom.window.close()}
   },30000);
 
@@ -294,7 +306,7 @@ describe('approval model picker',()=>{
     const accountResponse=()=>identity==='unavailable'?Response.json({error:'Localhost only'},{status:403}):Response.json({type:identity==='unknown'?'unknown':'chatgpt'});
     let releaseAccount!:(value:Response)=>void;
     const account=new Promise<Response>(resolve=>{releaseAccount=resolve});
-    const tab=await createTab(transport,'relay-picker',undefined,{profile:'bifrost',storage:{[key(visibilityKey)]:'true',[key('codex-webui-permission-mode')]:'guardian-approvals'},account:()=>account});
+    const tab=await createTab(transport,'relay-picker',undefined,{profile:'bifrost',storage:{[key(visibilityKey)]:'false',[key('codex-webui-permission-mode')]:'guardian-approvals'},account:()=>account});
     let storage:Record<string,string>;
     try{
       await tab.api.loadInitial();await flushUi();

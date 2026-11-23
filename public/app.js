@@ -5,6 +5,7 @@ import { createConversationStore } from './conversation/store.js';
 import { createConversationController, isExplicitRejection } from './conversation/controller.js';
 import { historyEvent, snapshotEvent } from './conversation/events.js';
 import { createConversationView } from './conversation/view.js';
+import { mountConversationLayout } from './conversation/layout.js';
 import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, filterAppModels, getComposerAutocomplete, mergeThreadSummaries, resolveComposerPlaceholder, resolveConversationFollow, selectModelState } from './ui-core.js';
 import { renderAssistantMarkdown } from './rendering.js';
 import { codexIcon, hydrateCodexIcons } from './codex-icons.js';
@@ -67,6 +68,7 @@ const ACTIVE_THREAD_SYNC_IDLE_MS=2400,THREAD_LIST_POLL_MS=3000,THREAD_PAGE_SIZE=
 let threadListTimer=null,threadListInFlight=false,threadListSignature='',threadListCursor=null,threadListPages=0,threadListQuery='',threadListGeneration=0,threadListLoading=false,threadListError='',threadSearchTimer=null;
 let queueSyncGeneration=0,queueStartInFlight=null;
 let conversationLastScrollTop=0;
+let conversationLayout=null;
 let expectingServerRequestReplay=true;
 let threadActionTarget=null,threadActionAnchor=null,renamingThreadId=null,renamingThreadDraft='',renamingThreadSaving=false,pendingDeleteThread=null;
 
@@ -762,7 +764,7 @@ function syncTurnSnapshot(turn,threadId=state.active?.id){
 
 async function syncActiveThread(){ensureConversationContext();return conversationController.poll()}
 
-function resizePrompt(){const e=$('#prompt');e.style.height='auto';e.style.height=Math.min(190,e.scrollHeight)+'px';syncComposerSubmitState()}
+function resizePrompt(){const e=$('#prompt');e.style.height='auto';e.style.height=Math.min(190,e.scrollHeight)+'px';syncComposerSubmitState();conversationLayout?.update()}
 function handleConversationScroll(){const root=$('#conversation'),scrollTop=root.scrollTop;state.followConversationOutput=resolveConversationFollow({following:state.followConversationOutput,previousScrollTop:conversationLastScrollTop,scrollTop,scrollHeight:root.scrollHeight,clientHeight:root.clientHeight});conversationLastScrollTop=scrollTop}
 function handleConversationWheel(event){if(event.deltaY<0)state.followConversationOutput=resolveConversationFollow({following:state.followConversationOutput,previousScrollTop:conversationLastScrollTop,scrollTop:event.currentTarget.scrollTop,scrollHeight:event.currentTarget.scrollHeight,clientHeight:event.currentTarget.clientHeight,upwardIntent:true})}
 function handleConversationScrollKey(event){if(event.defaultPrevented)return;const target=event.target instanceof Element?event.target:null;if(target?.closest('input,textarea,[contenteditable="true"]'))return;if(event.key==='ArrowUp'||event.key==='PageUp'||event.key==='Home'||(event.key===' '&&event.shiftKey))state.followConversationOutput=false}
@@ -808,6 +810,7 @@ $('#deleteThreadAction').onclick=()=>{const thread=threadActionTarget;if(thread)
 $('#confirmThreadDelete').onclick=confirmThreadDelete;
 $('#threadDeleteDialog').addEventListener('close',()=>{const returnFocus=pendingDeleteThread?.returnFocus;pendingDeleteThread=null;$('#confirmThreadDelete').disabled=false;$('#confirmThreadDelete').removeAttribute('aria-busy');if(returnFocus?.isConnected)requestAnimationFrame(()=>returnFocus.focus())});
 $('.sidebar-scroll').addEventListener('scroll',handleThreadListScroll,{passive:true});
+conversationLayout=mountConversationLayout({scroller:$('#conversation'),composer:$('.composer-dock'),onResize:()=>{if(state.followConversationOutput){const root=$('#conversation');root.scrollTop=root.scrollHeight;conversationLastScrollTop=root.scrollTop}}});
 $('#conversation').addEventListener('scroll',handleConversationScroll,{passive:true});
 $('#conversation').addEventListener('wheel',handleConversationWheel,{passive:true});
 addEventListener('pointerdown',unlockApprovalAudio,{once:true,capture:true,passive:true});

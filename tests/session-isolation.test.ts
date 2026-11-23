@@ -16,7 +16,7 @@ if(!build.success)throw new Error(`UI test build failed: ${build.logs.join('\n')
 const source=await build.outputs[0].text();
 const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
 
-async function createTab(transport:string,threadId:string,handleRpc?:(payload:any)=>any,tabOptions:{storage?:Record<string,string>;profile?:string;account?:()=>Promise<Response>;approvalModelRouting?:boolean}={}){
+async function createTab(transport:string,threadId:string,handleRpc?:(payload:any)=>any,tabOptions:{storage?:Record<string,string>;profile?:string;account?:()=>Promise<Response>;approvalModelRouting?:boolean;resizeObserver?:any}={}){
   const url=new URL('http://codex-webui.test/');if(tabOptions.profile)url.searchParams.set('profile',tabOptions.profile);
   const dom=new JSDOM(html,{url:url.href,runScripts:'outside-only'});
   const window=dom.window as any,calls:any[]=[];
@@ -39,6 +39,7 @@ async function createTab(transport:string,threadId:string,handleRpc?:(payload:an
   window.EventSource=class{constructor(){events=this}close(){}};
   window.matchMedia=(media:string)=>({matches:false,media,addEventListener(){},removeEventListener(){}});
   window.CSS={escape:(value:string)=>value.replace(/[^\w-]/g,'_')};
+  if(tabOptions.resizeObserver)window.ResizeObserver=tabOptions.resizeObserver;
   window.requestAnimationFrame=()=>0;
   // Prevent background polling and toast timers from making network calls.
   window.setTimeout=()=>1;window.clearTimeout=()=>{};
@@ -111,6 +112,29 @@ describe('same-project session isolation',()=>{
 });
 
 async function flushUi(){for(let i=0;i<60;i++)await Promise.resolve()}
+
+test('composer resizing preserves paused output following and keeps following at the bottom',async()=>{
+  let resize=()=>{};
+  class Observer{constructor(callback:()=>void){resize=callback}observe(){}disconnect(){}}
+  const tab=await createTab('ws','composer-layout',undefined,{resizeObserver:Observer});
+  try{
+    const root=tab.document.querySelector('#conversation'),dock=tab.document.querySelector('.composer-dock');
+    let height=120;
+    dock.getBoundingClientRect=()=>({height});
+    Object.defineProperties(root,{scrollHeight:{get:()=>2400},clientHeight:{get:()=>600},offsetWidth:{get:()=>800},clientWidth:{get:()=>792}});
+    resize();root.dispatchEvent(new tab.dom.window.Event('scroll'));
+    expect(tab.api.state.followConversationOutput).toBe(true);
+    root.scrollTop=800;root.dispatchEvent(new tab.dom.window.Event('scroll'));
+    expect(tab.api.state.followConversationOutput).toBe(false);
+    height=190;resize();
+    expect(root.scrollTop).toBe(800);expect(tab.api.state.followConversationOutput).toBe(false);
+    root.scrollTop=1800;root.dispatchEvent(new tab.dom.window.Event('scroll'));
+    expect(tab.api.state.followConversationOutput).toBe(true);
+    height=80;resize();root.dispatchEvent(new tab.dom.window.Event('scroll'));
+    expect(tab.api.state.followConversationOutput).toBe(true);
+    expect(tab.document.querySelector('.conversation-shell').style.getPropertyValue('--composer-height')).toBe('80px');
+  }finally{tab.dom.window.close()}
+},30000);
 
 describe('remembered approval mode',()=>{
   const storageKey='codex-webui-permission-mode';

@@ -41,6 +41,7 @@ export class CodexRuntime {
   private readonly threadProviders = new Map<string, string>();
   private codexSessionsRoot: string;
   private modelProvider = "openai";
+  private fastModeEnabled = true;
   private seq = 1;
   private codex: ChildProcessWithoutNullStreams | null = null;
   private stdoutBuffer = "";
@@ -206,9 +207,10 @@ export class CodexRuntime {
           if (!name || name.length > 110) throw new Error("Thread name must be between 1 and 110 characters");
           params = { threadId: params.threadId, name };
         }
-        if (method === "thread/queue/start" && hasApprovalModel) {
+        if (method === "thread/queue/start" && (hasApprovalModel || Object.hasOwn(params, "serviceTier"))) {
+          params = {...params};
           const settings: any = { threadId: params.threadId };
-          for (const key of ["approvalPolicy", "approvalsReviewer", "sandboxPolicy", "permissions"]) {
+          for (const key of ["approvalPolicy", "approvalsReviewer", "sandboxPolicy", "permissions", "serviceTier"]) {
             if (Object.hasOwn(params, key)) { settings[key] = params[key]; delete params[key]; }
           }
           if (Object.keys(settings).length > 1) await this.request("thread/settings/update", settings);
@@ -228,7 +230,7 @@ export class CodexRuntime {
         this.recordThreadPathsFromRpc(result);
         if (["thread/read", "thread/resume", "thread/turns/list"].includes(method)) this.restoreTurnCompletions(params, result);
         this.recordReviewDiffsFromRpc(message.method, params, result);
-        return { type: "rpc/result", id, result };
+        return { type: "rpc/result", id, result: method === "model/list" ? {...result, fastModeEnabled: this.fastModeEnabled} : result };
       } catch (error) {
         return rpcErrorPayload(id, error);
       }
@@ -268,6 +270,7 @@ export class CodexRuntime {
     this.sendRaw({ method: "initialized", params: {} });
     if (typeof result?.codexHome === "string") this.codexSessionsRoot = resolve(result.codexHome, "sessions");
     const config = await this.request("config/read", { includeLayers: false, cwd: this.options.defaultCwd });
+    this.fastModeEnabled = config?.config?.features?.fast_mode !== false;
     if (typeof config?.config?.model_provider === "string" && config.config.model_provider) this.modelProvider = config.config.model_provider;
     this.connected = true;
     this.broadcast({ type: "bridge/status", status: "connected", info: result, profile: this.profile });

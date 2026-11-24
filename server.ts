@@ -337,7 +337,7 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname === "/api/config") {
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify({ home: homeDir, defaultCwd, reviewRoot: reviewRoots[0], profile, approvalModelRouting: codexRuntime(profile).approvalModelRouting }));
+    res.end(JSON.stringify({ home: homeDir, defaultCwd, reviewRoot: reviewRoots[0], profile, approvalModelRouting: codexRuntime(profile).approvalModelRouting, speedControl: true }));
     return;
   }
   if (url.pathname === "/api/workspace/context") {

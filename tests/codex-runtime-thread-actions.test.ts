@@ -21,6 +21,30 @@ function threadActionRuntime() {
 }
 
 describe("Codex thread actions", () => {
+  test("applies speed before queue start without requiring API approval metadata", async () => {
+    const runtime=threadActionRuntime(),internal=runtime as any,calls:any[]=[];
+    internal.request=async(method:string,params:any)=>{calls.push({method,params});return {turn:{id:'turn'}}};
+    for(const serviceTier of ['fast',null]){
+      calls.length=0;
+      const result=await runtime.dispatchBrowserMessage({type:'rpc',id:1,method:'thread/queue/start',params:{threadId:'own-thread',queuedSubmissionId:'submission',serviceTier}});
+      expect(result.type).toBe('rpc/result');
+      expect(calls).toEqual([
+        {method:'thread/settings/update',params:{threadId:'own-thread',serviceTier}},
+        {method:'thread/queue/start',params:{threadId:'own-thread',queuedSubmissionId:'submission'}},
+      ]);
+    }
+  });
+
+  test("forwards a turn's speed selection unchanged and exposes the Fast feature gate", async () => {
+    const runtime=threadActionRuntime(),internal=runtime as any,calls:any[]=[];
+    internal.request=async(method:string,params:any)=>{calls.push({method,params});return method==='model/list'?{data:[]}:method==='config/read'?{config:{model_provider:'bifrost',features:{fast_mode:false}}}:{turn:{id:'turn'}}};
+    await runtime.dispatchBrowserMessage({type:'rpc',id:1,method:'turn/start',params:{threadId:'own-thread',input:[],serviceTier:'fast'}});
+    expect(calls[0].params.serviceTier).toBe('fast');
+    internal.sendRaw=()=>{};await internal.initialize();
+    const reply=await runtime.dispatchBrowserMessage({type:'rpc',id:2,method:'model/list',params:{}});
+    expect(reply.result.fastModeEnabled).toBe(false);
+  });
+
   test("strips approval routing metadata and treats an empty picker as human review", async () => {
     const router = new ApprovalModelRouter("https://gateway.invalid/v1", "http://localhost:8899");
     const runtime = new CodexRuntime("relay", { defaultCwd: "/tmp", codexHome: "/tmp", defaultSessionsRoot: "/tmp", isShuttingDown: () => false, onChildExit() {}, approvalModelRouter: router });

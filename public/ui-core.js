@@ -71,6 +71,18 @@ export function selectModelState(models, requestedModel) {
   return { model: selected.model, effort, efforts: efforts.length ? efforts : [effort] };
 }
 
+export function resolveModelSpeed(model, preference = "default", enabled = true) {
+  const available = enabled && (
+    (model?.serviceTiers || []).some(tier => tier.id === "fast" || tier.id === "priority")
+    || (model?.additionalSpeedTiers || []).includes("fast")
+  );
+  const selection = ["default", "standard", "fast"].includes(preference) ? preference : "default";
+  // Omission inherits existing settings. Explicit null clears a previous Fast
+  // selection, including when switching to a model without that capability.
+  const policy = selection === "default" ? {} : {serviceTier: selection === "fast" && available ? "fast" : null};
+  return {available, selection, policy};
+}
+
 export function filterAppModels(models, { allowAll = false } = {}) {
   return (Array.isArray(models) ? models : []).filter((model) => {
     if (allowAll) return Boolean(model && typeof model.model === "string" && model.model.trim());

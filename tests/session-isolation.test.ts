@@ -48,7 +48,7 @@ async function createTab(transport:string,threadId:string,handleRpc?:(payload:an
     const url=new URL(resource,window.location.href);
     if(url.pathname==='/api/rpc')return Response.json(await rpcResult(JSON.parse(options.body)));
     if(url.pathname==='/api/codex/respond'){const payload=JSON.parse(options.body);return Response.json(await rpcResult({...payload,type:payload.error?'codex/error':'codex/response'}))}
-    if(url.pathname==='/api/config')return Response.json({home:'/tmp',defaultCwd:'/tmp/shared-project',approvalModelRouting:tabOptions.approvalModelRouting??true});
+    if(url.pathname==='/api/config')return Response.json({home:'/tmp',defaultCwd:'/tmp/shared-project',approvalModelRouting:tabOptions.approvalModelRouting??true,speedControl:true});
     if(url.pathname==='/api/account'&&tabOptions.account)return tabOptions.account();
     return Response.json({});
   };
@@ -113,6 +113,52 @@ describe('same-project session isolation',()=>{
 });
 
 async function flushUi(){for(let i=0;i<60;i++)await Promise.resolve()}
+
+describe('model speed control',()=>{
+  const key='codex-webui-speed';
+  const fastModel={model:'gpt-6.1-sol',displayName:'GPT-6.1-Sol',isDefault:true,defaultReasoningEffort:'high',supportedReasoningEfforts:[{reasoningEffort:'high'}],serviceTiers:[{id:'priority',name:'Fast',description:'Faster output'}]};
+  for(const transport of ['ws','sse'])for(const profile of [undefined,'bifrost'])test(`${transport} selects native Fast and Standard without changing reasoning for ${profile||'subscriptions'}`,async()=>{
+    const tab=await createTab(transport,'speed-thread',payload=>{
+      if(payload.method==='model/list')return rpcReply(payload,{data:[fastModel]});
+      if(payload.method==='turn/start')return rpcReply(payload,{turn:{id:'speed-turn',status:'inProgress',items:[]}});
+      return historyRpcResult(payload);
+    },{profile});
+    try{
+      await tab.api.loadInitial();await flushUi();
+      expect(tab.api.modelRequestPolicy(true)).not.toHaveProperty('serviceTier');
+      const effort=tab.document.querySelector('#effortSelect').value,model=tab.api.state.selectedModel,calls=tab.calls.length;
+      tab.document.querySelector('#modelButton').click();tab.document.querySelector('[data-speed="fast"]').click();
+      expect(tab.calls).toHaveLength(calls);expect(tab.api.state.selectedModel).toBe(model);expect(tab.document.querySelector('#effortSelect').value).toBe(effort);
+      expect(tab.api.modelRequestPolicy(true).serviceTier).toBe('fast');expect(tab.document.querySelector('#effortLabel').textContent).toContain('Fast');
+      tab.api.state.active.canAcceptDirectInput=true;tab.document.querySelector('#prompt').value='Offline speed fixture.';
+      tab.document.querySelector('#composer').dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));await flushUi();
+      expect(tab.calls.find(call=>call.method==='turn/start').params).toMatchObject({serviceTier:'fast'});
+      const sentCalls=tab.calls.length;
+      tab.document.querySelector('#modelButton').click();tab.document.querySelector('[data-speed="standard"]').click();
+      expect(tab.api.modelRequestPolicy(true).serviceTier).toBeNull();expect(tab.document.querySelector('#effortLabel').textContent).not.toContain('Fast');expect(tab.calls).toHaveLength(sentCalls);
+      tab.document.querySelector('#modelButton').click();tab.document.querySelector('[data-speed="default"]').click();
+      expect(tab.api.modelRequestPolicy(true)).not.toHaveProperty('serviceTier');
+      expect(tab.dom.window.localStorage.getItem(profile?`${key}:profile:${profile}`:key)).toBeNull();
+      expect(tab.calls.some(call=>call.method==='turn/interrupt')).toBe(false);
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  test('remembers speed per profile and clears Fast for unsupported models and disabled features',async()=>{
+    let enabled=true;
+    const tab=await createTab('ws','profile-speed',payload=>payload.method==='model/list'?rpcReply(payload,{data:[fastModel,{model:'ZUI/deepseek-v4.1-flash',displayName:'DeepSeek',supportedReasoningEfforts:[]}],fastModeEnabled:enabled}):historyRpcResult(payload),{profile:'bifrost',storage:{[key]:'standard',[`${key}:profile:bifrost`]:'fast'}});
+    try{
+      await tab.api.loadInitial();await flushUi();expect(tab.api.modelRequestPolicy(true).serviceTier).toBe('fast');
+      tab.document.querySelector('#modelButton').click();tab.document.querySelector('#modelSubmenuButton').click();tab.document.querySelector('[data-model="ZUI/deepseek-v4.1-flash"]').click();
+      expect(tab.api.modelRequestPolicy(true).serviceTier).toBeNull();tab.document.querySelector('#modelButton').click();expect(tab.document.querySelector('[data-model-menu-speed]')).toBeNull();
+      expect(tab.dom.window.localStorage.getItem(key)).toBe('standard');expect(tab.dom.window.localStorage.getItem(`${key}:profile:bifrost`)).toBe('fast');
+      tab.document.querySelector('#modelSubmenuButton').click();tab.document.querySelector('[data-model="gpt-6.1-sol"]').click();expect(tab.api.modelRequestPolicy(true).serviceTier).toBe('fast');
+      enabled=false;await tab.api.loadInitial();await flushUi();expect(tab.api.modelRequestPolicy(true).serviceTier).toBeNull();
+      tab.document.querySelector('#modelButton').click();expect(tab.document.querySelector('[data-model-menu-speed]')).toBeNull();
+      tab.api.state.fastModeEnabled=true;tab.api.state.config.speedControl=false;tab.api.renderModels();
+      expect(tab.api.modelRequestPolicy(true)).not.toHaveProperty('serviceTier');expect(tab.document.querySelector('[data-model-menu-speed]')).toBeNull();
+    }finally{tab.dom.window.close()}
+  },30000);
+});
 
 describe('conversation links',()=>{
   test('retains remembered conversation restoration when the URL has no conversation',async()=>{
@@ -622,9 +668,10 @@ describe('lightweight resume before sending',()=>{
         }else if(payload.method==='thread/queue/list')result={data:[],nextCursor:null};
         else throw new Error(`Unexpected RPC ${payload.method}`);
         return {type:'rpc/result',id:payload.id,result};
-      });
+      },{storage:{'codex-webui-speed':'fast'}});
       try{
         const {api,document}=tab;
+        api.state.models=[{model:'gpt-6.1-sol',serviceTiers:[{id:'priority',name:'Fast'}]}];api.renderModels();
         api.syncTurnSnapshot({id:'history-turn',status:'completed',items:[{id:'history-message',type:'agentMessage',phase:'final_answer',text:'Previously loaded history.'}]});
         api.syncTurnSnapshot({id:'running-turn',status:'inProgress',items:[]});
         document.querySelector('#prompt').value='Continue through recovery.';
@@ -639,6 +686,7 @@ describe('lightweight resume before sending',()=>{
         expect(tab.calls.filter(call=>call.method===method||call.method==='thread/resume').map(call=>call.method)).toEqual([method,'thread/resume',method]);
         expect(tab.calls.find(call=>call.method==='thread/resume').params).toEqual({threadId:'recovery-thread',excludeTurns:true});
         expect(attempts).toBe(2);
+        for(const call of tab.calls.filter(call=>call.method===method))expect(call.params.serviceTier).toBe(mode==='queue'?'fast':undefined);
         expect(api.state.active.turns.some((turn:any)=>turn.id==='history-turn')).toBe(true);
         expect(document.querySelector('#conversation').textContent).toContain('Previously loaded history.');
         expect(document.querySelector('#conversation').textContent).toContain('Continue through recovery.');

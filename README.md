@@ -159,6 +159,10 @@ Codex WebUI can approve command execution and file changes on your machine. Trea
 
 See [SECURITY.md](./SECURITY.md) for the reporting policy.
 
+## Model speed
+
+The main model menu includes **Speed** for models whose catalog advertises Fast support. **Use thread settings** keeps the current configuration, **Standard** clears an explicit service tier, and **Fast** requests Codex's native Fast tier without changing reasoning effort. [Fast uses more allowance or credits](https://learn.chatgpt.com/docs/agent-configuration/speed); gateway support depends on the provider. The choice is remembered per profile and applies to subsequent turns, including queued messages that start a new turn. Backend support must be loaded by restarting the WebUI; changing the picker does not interrupt a running turn.
+
 ## Review and approvals
 
 The WebUI handles app-server requests instead of drawing fake approval cards:

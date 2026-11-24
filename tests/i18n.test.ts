@@ -40,6 +40,8 @@ describe("WebUI i18n", () => {
     expect(translate("Custom (config.toml)", "zh-CN")).toBe("自定义（config.toml）");
     expect(translate("Show “Approve for me” if your provider supports codex-auto-review", "zh-CN")).toBe("服务商支持 codex-auto-review 时，可开启以显示“代我审批”");
     expect(translate("Approval model: {model}", "zh-CN", { model: "None" })).toBe("审批模型：None");
+    expect(translate("Fast (higher usage)", "zh-CN")).toBe("快速（更多用量）");
+    expect(translate("Speed: {speed}", "zh-CN", { speed: "快速" })).toBe("速度：快速");
     expect(translate("Model name or route", "zh-CN")).toBe("模型名称或路由名");
     expect(translate("Unrestricted access to the internet and any file on your computer", "zh-CN")).toBe("不受限制地访问互联网和此电脑上的任意文件");
     expect(translate("Choose project folder", "zh-CN")).toBe("选择项目文件夹");

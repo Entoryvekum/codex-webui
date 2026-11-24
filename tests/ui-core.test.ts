@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, createTurnWindow, filterAppModels, getComposerAutocomplete, mergeThreadSummaries, resolveComposerPlaceholder, resolveConversationFollow, selectModelState, shouldNotifyApproval } from "../public/ui-core.js";
+import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, createTurnWindow, filterAppModels, getComposerAutocomplete, mergeThreadSummaries, resolveComposerPlaceholder, resolveConversationFollow, resolveModelSpeed, selectModelState, shouldNotifyApproval } from "../public/ui-core.js";
 
 describe("conversation turn window", () => {
   test("loads fifty turns per conversation page", () => {
@@ -107,6 +107,25 @@ describe("model selection", () => {
       { model: "gpt-5.5", isDefault: true, defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "medium" }] },
     ];
     expect(selectModelState(models, "removed-model").model).toBe("gpt-5.5");
+  });
+});
+
+describe("model speed", () => {
+  const model={serviceTiers:[{id:'priority',name:'Fast'}]};
+  test('uses catalog capabilities rather than guessing from model names',()=>{
+    expect(resolveModelSpeed(model,'fast')).toMatchObject({available:true,policy:{serviceTier:'fast'}});
+    expect(resolveModelSpeed({additionalSpeedTiers:['fast']},'fast').available).toBe(true);
+    expect(resolveModelSpeed({serviceTiers:[{id:'ultrafast'}]},'fast').available).toBe(false);
+    expect(resolveModelSpeed({model:'gpt-6.1-sol'},'fast')).toMatchObject({available:false,policy:{serviceTier:null}});
+  });
+  test('inherits settings by default and explicitly clears Fast when Standard is selected',()=>{
+    expect(resolveModelSpeed(model).policy).toEqual({});
+    expect(resolveModelSpeed(model,'standard').policy).toEqual({serviceTier:null});
+    expect(resolveModelSpeed(model,'invalid').selection).toBe('default');
+  });
+  test('clears a saved Fast preference for unsupported or administratively disabled models',()=>{
+    expect(resolveModelSpeed({},'fast').policy).toEqual({serviceTier:null});
+    expect(resolveModelSpeed(model,'fast',false)).toMatchObject({available:false,policy:{serviceTier:null}});
   });
 });
 

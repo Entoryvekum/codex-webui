@@ -19,6 +19,13 @@ export function withCodexProfile(path, profile, base = "http://localhost") {
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
+export function withCodexThread(path, threadId, base = "http://localhost") {
+  const url = new URL(path, base);
+  if (threadId) url.searchParams.set("thread", String(threadId));
+  else url.searchParams.delete("thread");
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
 export function profileStorageKey(key, profile) {
   return profile ? `${key}:profile:${profile}` : key;
 }

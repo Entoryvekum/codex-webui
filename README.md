@@ -89,6 +89,8 @@ http://127.0.0.1:8899/?profile=work
 
 For that example, Codex loads `~/.codex/config.toml` and overlays `~/.codex/work.config.toml`. Because `codex app-server` does not accept the CLI `--profile` option, the WebUI writes the merged configuration to a private profile home under `~/.codex/.codex-webui-profile-homes/` and links its other entries back to `~/.codex`; authentication, sessions, skills, plugins, and other shared data therefore remain in their original location. The stable profile-home path lets Codex's persisted thread index keep valid rollout paths across WebUI restarts. Profile names may contain letters, numbers, hyphens, and underscores. Each profile URL has its own app-server process and browser preferences. Conversation access is scoped to the effective `model_provider`, so profiles using different providers do not expose threads to each other; profiles configured with the same provider intentionally share that provider's history.
 
+Sidebar conversations are links: use Ctrl/Cmd-click, middle-click, or the browser's **Open link in new tab** action. Links retain the active profile and include `thread=<id>`, so each tab opens and restores its own conversation independently of other tabs' last-used selection.
+
 ### LAN password login
 
 To listen on your LAN, start the server without an authentication variable:

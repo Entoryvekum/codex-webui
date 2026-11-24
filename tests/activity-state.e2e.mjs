@@ -109,6 +109,7 @@ await page.screenshot({path:'/tmp/codex-webui-reload-state.png',fullPage:false})
 
 const threadRestore=await page.evaluate(async()=>{
   const api=globalThis.__codexWebuiDebug,{state}=api,now=Date.now()/1000,cwd=state.config.defaultCwd;
+  const url=new URL(location.href);url.searchParams.delete('thread');history.replaceState(history.state,'',url.pathname+url.search+url.hash);
   localStorage.setItem('codex-webui-active-thread','remembered-thread');state.active=null;state.threads=[];
   state.transport='ws';state.ws={readyState:WebSocket.OPEN,send(raw){const request=JSON.parse(raw);queueMicrotask(()=>{const pending=state.pending.get(request.id);if(!pending)return;state.pending.delete(request.id);if(request.method==='model/list')pending.resolve({data:[]});else if(request.method==='thread/list')pending.resolve({data:[{id:'remembered-thread',name:'Remembered task',cwd,source:'local',recencyAt:now,updatedAt:now}]});else if(request.method==='thread/read')pending.resolve({thread:{id:'remembered-thread',name:'Remembered task',cwd,source:'local',turns:[]}});else pending.reject(new Error(`Unexpected RPC ${request.method}`))})}};
   await api.loadInitial();

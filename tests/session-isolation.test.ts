@@ -16,8 +16,9 @@ if(!build.success)throw new Error(`UI test build failed: ${build.logs.join('\n')
 const source=await build.outputs[0].text();
 const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
 
-async function createTab(transport:string,threadId:string,handleRpc?:(payload:any)=>any,tabOptions:{storage?:Record<string,string>;profile?:string;account?:()=>Promise<Response>;approvalModelRouting?:boolean;resizeObserver?:any}={}){
+async function createTab(transport:string,threadId:string,handleRpc?:(payload:any)=>any,tabOptions:{storage?:Record<string,string>;profile?:string;thread?:string;restoreThread?:boolean;account?:()=>Promise<Response>;approvalModelRouting?:boolean;resizeObserver?:any}={}){
   const url=new URL('http://codex-webui.test/');if(tabOptions.profile)url.searchParams.set('profile',tabOptions.profile);
+  if(tabOptions.thread)url.searchParams.set('thread',tabOptions.thread);
   const dom=new JSDOM(html,{url:url.href,runScripts:'outside-only'});
   const window=dom.window as any,calls:any[]=[];
   let socket:any,events:any;
@@ -57,7 +58,7 @@ async function createTab(transport:string,threadId:string,handleRpc?:(payload:an
   for(let i=0;i<5;i++)await Promise.resolve();
   const api=window.__codexWebuiDebug;
   expect(api.state.transport).toBe(transport);
-  api.startNewTask();api.state.active={id:threadId,name:threadId,cwd:'/tmp/shared-project',turns:[]};api.renderHeader();
+  if(!tabOptions.restoreThread){api.startNewTask();api.state.active={id:threadId,name:threadId,cwd:'/tmp/shared-project',turns:[]};api.renderHeader()}
   return {dom,api,calls,document:window.document,emit(message:any){(api.state.transport==='ws'?socket:events).onmessage({data:JSON.stringify(message)})}};
 }
 
@@ -112,6 +113,85 @@ describe('same-project session isolation',()=>{
 });
 
 async function flushUi(){for(let i=0;i<60;i++)await Promise.resolve()}
+
+describe('conversation links',()=>{
+  test('retains remembered conversation restoration when the URL has no conversation',async()=>{
+    const tab=await createTab('ws','unused',historyRpcResult,{restoreThread:true,storage:{'codex-webui-active-thread':'remembered-thread'}});
+    try{
+      await tab.api.loadInitial();await flushUi();
+      expect(tab.api.state.active.id).toBe('remembered-thread');
+      expect(new URL(tab.dom.window.location.href).searchParams.get('thread')).toBe('remembered-thread');
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  for(const transport of ['ws','sse'])for(const profile of [undefined,'bifrost']){
+    test(`${transport} supports native new-tab actions for ${profile||'the default profile'} without switching the source tab`,async()=>{
+      const tab=await createTab(transport,'source',payload=>{
+        if(payload.method==='thread/list')return rpcReply(payload,{data:['source','target'].map(id=>({id,name:id,cwd:'/tmp/shared-project'})),nextCursor:null});
+        return historyRpcResult(payload);
+      },{profile});
+      try{
+        await tab.api.openThread('source');await tab.api.loadInitial();await flushUi();
+        const link=tab.document.querySelector('.thread-item[data-id="target"] .thread-open'),url=new URL(link.href);
+        expect(link.tagName).toBe('A');expect(url.searchParams.get('thread')).toBe('target');expect(url.searchParams.get('profile')).toBe(profile||null);
+        const calls=tab.calls.length;
+        for(const options of [{ctrlKey:true},{metaKey:true},{shiftKey:true},{altKey:true},{button:1}]){
+          const type='button' in options?'auxclick':'click';let prevented:boolean|undefined;
+          // Suppress only JSDOM's unimplemented navigation, after observing
+          // whether the application's link handler left the action native.
+          tab.document.addEventListener(type,event=>{prevented=event.defaultPrevented;event.preventDefault()},{once:true});
+          link.dispatchEvent(new tab.dom.window.MouseEvent(type,{bubbles:true,cancelable:true,...options}));
+          expect(prevented).toBe(false);
+          expect(tab.api.state.active.id).toBe('source');
+          expect(new URL(tab.dom.window.location.href).searchParams.get('thread')).toBe('source');
+        }
+        expect(tab.calls).toHaveLength(calls);
+        tab.document.querySelector('.thread-item[data-id="target"] .thread-more').click();
+        expect(tab.document.querySelector('#threadActionMenu').hidden).toBe(false);expect(tab.api.state.active.id).toBe('source');
+        link.click();await flushUi();
+        expect(tab.api.state.active.id).toBe('target');
+        expect(new URL(tab.dom.window.location.href).searchParams.get('thread')).toBe('target');
+        expect(tab.calls.some(call=>['turn/start','turn/steer','turn/interrupt','thread/queue/start'].includes(call.method))).toBe(false);
+      }finally{tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} opens the linked conversation instead of another tab's remembered selection for ${profile||'the default profile'}`,async()=>{
+      const key=profile?`codex-webui-active-thread:profile:${profile}`:'codex-webui-active-thread';
+      const tab=await createTab(transport,'unused',historyRpcResult,{profile,thread:'linked-thread',restoreThread:true,storage:{[key]:'other-tab-thread'}});
+      try{
+        await tab.api.loadInitial();await flushUi();
+        expect(tab.api.state.active.id).toBe('linked-thread');
+        expect(tab.calls.find(call=>call.method==='thread/read').params.threadId).toBe('linked-thread');
+        expect(tab.calls.some(call=>call.method==='thread/read'&&call.params.threadId==='other-tab-thread')).toBe(false);
+        await tab.api.openThread('switched-thread');
+        expect(new URL(tab.dom.window.location.href).searchParams.get('thread')).toBe('switched-thread');
+        // Reconnection/refresh must prefer this tab's URL even if a different
+        // tab has since changed the shared localStorage preference.
+        tab.dom.window.localStorage.setItem(key,'other-tab-thread');tab.api.state.active=null;
+        await tab.api.loadInitial();await flushUi();
+        expect(tab.api.state.active.id).toBe('switched-thread');
+        tab.api.startNewTask();
+        const url=new URL(tab.dom.window.location.href);
+        expect(url.searchParams.has('thread')).toBe(false);expect(url.searchParams.get('profile')).toBe(profile||null);
+      }finally{tab.dom.window.close()}
+    },30000);
+  }
+
+  test('settings navigation retains the conversation URL and profile',async()=>{
+    const tab=await createTab('ws','source',historyRpcResult,{profile:'bifrost'});
+    try{
+      await tab.api.openThread('source');
+      const dialog=tab.document.querySelector('#settingsDialog');
+      dialog.show=()=>{dialog.open=true};dialog.close=()=>{dialog.open=false};
+      tab.document.querySelector('#settingsContent').scrollTo=()=>{};
+      tab.api.openSettings('general-settings');
+      let url=new URL(tab.dom.window.location.href);
+      expect(url.pathname).toBe('/settings/general-settings');expect(url.searchParams.get('thread')).toBe('source');expect(url.searchParams.get('profile')).toBe('bifrost');
+      tab.dom.window.history.replaceState(null,'',url.href);tab.api.closeSettings();url=new URL(tab.dom.window.location.href);
+      expect(url.pathname).toBe('/');expect(url.searchParams.get('thread')).toBe('source');expect(url.searchParams.get('profile')).toBe('bifrost');
+    }finally{tab.dom.window.close()}
+  },30000);
+});
 
 test('composer resizing preserves paused output following and keeps following at the bottom',async()=>{
   let resize=()=>{};

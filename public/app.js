@@ -2,6 +2,7 @@ import { createApprovalView } from './conversation/approvals-view.js';
 import { createConversationDiagnostics } from './conversation/diagnostics.js';
 import { mountConversationDiagnostics } from './conversation/diagnostics-view.js';
 import { createConversationStore } from './conversation/store.js';
+import { createSubmissionJournal } from './conversation/submission-journal.js';
 import { createConversationController, isExplicitRejection } from './conversation/controller.js';
 import { historyEvent, snapshotEvent } from './conversation/events.js';
 import { createConversationView } from './conversation/view.js';
@@ -37,7 +38,8 @@ const profileStorage={
 let preferredPermissionMode=profileStorage.getItem('codex-webui-permission-mode')||'default';
 const state = { ws:null, events:null, transport:'connecting', wsFallbackTimer:null, rpcId:1, pending:new Map(), threads:[], active:null, speed:profileStorage.getItem('codex-webui-speed')||'default', fastModeEnabled:true, models:[], selectedModel:'', approvalModels:[], approvalModel:profileStorage.getItem('codex-webui-approval-model')||'', workspaceContext:null, projectless:false, composerMode:'local', planMode:false, permissionMode:preferredPermissionMode, permissionProfiles:[], permissionVisibility:{autoReview:profileStorage.getItem('codex-webui-permission-auto-review')==='true',fullAccess:profileStorage.getItem('codex-webui-permission-full-access')!=='false'}, goalMode:false, backgroundAgentsVisible:false, cloudStartingState:null, placeholderText:null, composerMentions:[], history:null, tokenUsage:new Map(), items:new Map(), turns:new Map(), activities:new Map(), activityItems:new Map(), sideTasks:new Map(), dividers:new Map(), changes:new Map(), requestCards:new Map(), pendingServerRequests:new Map(), motion:new Map(), turnDiffs:new Map(), activeReview:null, account:null, accountUsage:null, connected:false, everConnected:false, recovering:false, followConversationOutput:true, config:{home:'',defaultCwd:'',profile:codexProfile} };
 const conversationDiagnostics=createConversationDiagnostics();
-const conversationStore=createConversationStore({profile:codexProfile},{diagnostics:conversationDiagnostics});
+const submissionJournal=createSubmissionJournal({storage:()=>globalThis.localStorage,profile:codexProfile,onError:()=>toast(t('Could not save a local recovery copy'),5200)});
+const conversationStore=createConversationStore({profile:codexProfile},{diagnostics:conversationDiagnostics,submissionJournal});
 const restoredReasoningTokens=new Map();
 const conversationController=createConversationController({
   store:conversationStore,rpc:(method,params)=>rpc(method,params),
@@ -82,7 +84,7 @@ const icons = {
   tool:codexIcon('wrench'),
   check:codexIcon('check'),
 };
-const {renderUserMessageActions, renderAssistantMessageActions, createActivityGroup, addActivity, syncWorkedForDivider, turnDurationMs, syncMessageActionAvailability, setApprovalWaiting, updateActivitySummary}=createConversationPresentation({state, $, t, profileStorage, shortPath, imageCwd, activeTurnId, submitEditedUserMessage, forkConversationAt, toast, icons, reviewLineHtml, escapeHtml});
+const {renderUserMessageActions, renderAssistantMessageActions, createActivityGroup, addActivity, syncWorkedForDivider, turnDurationMs, syncMessageActionAvailability, setApprovalWaiting, updateActivitySummary}=createConversationPresentation({state, $, t, profileStorage, shortPath, imageCwd, activeTurnId, submitEditedUserMessage, restoreSubmittedInput, discardSubmittedInput, forkConversationAt, toast, icons, reviewLineHtml, escapeHtml});
 const conversationView=createConversationView({
   root:$('#conversation'),caches:state,cwd:imageCwd,translate:t,userActions:renderUserMessageActions,
   assistantActions:renderAssistantMessageActions,createActivity:createActivityGroup,paintActivity:addActivity,
@@ -445,6 +447,7 @@ function activateConversation(thread,history,retiredTurnIds=[]){
   rememberActiveThread(thread.id);syncActiveThreadRoute(thread.id);state.composerMentions=[];state.followConversationOutput=true;conversationLastScrollTop=0;
   clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();
   renderContextTray();renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML='';renderPendingServerRequests();
+  state.active.turns=conversationStore.turns();conversationView.render(conversationStore);
 }
 function conversationPageParams(threadId,cursor=null){
   return {threadId,limit:DEFAULT_TURN_PAGE_SIZE,sortDirection:'desc',itemsView:'full',...(cursor?{cursor}:{})};
@@ -664,6 +667,18 @@ async function revertEditedThread(threadId,turnId,isCurrent){
   }
   await resume();
   return rpc('thread/revert',{threadId,beforeTurnId:turnId});
+}
+function restoreSubmittedInput(clientId){
+  const record=conversationStore.state.submissions.get(clientId),prompt=$('#prompt');
+  if(!record||activeTurnId())return;
+  if(prompt.value.trim()){toast(t('Clear the input before restoring this message'),4200);return}
+  prompt.value=record.input.filter(part=>part.type==='text').map(part=>part.text).join('\n');
+  state.composerMentions=[];renderContextTray();resizePrompt();prompt.focus();
+  // Keep the recovery copy until confirmed by native history or explicitly
+  // discarded; a second refresh before sending must not lose the text again.
+}
+function discardSubmittedInput(clientId){
+  if(!activeTurnId())ingestConversation({type:'discardSubmission',clientUserMessageId:clientId});
 }
 async function submitEditedUserMessage(turn,text){
   const threadId=state.active?.id,turnId=turn.dataset.turnId,form=turn.querySelector('.user-message-editor');

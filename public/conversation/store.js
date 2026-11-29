@@ -18,7 +18,7 @@ export function mergeOrder(current, incoming, prepend = false) {
   return result;
 }
 
-export function createConversationStore(initial = {}, { diagnostics } = {}) {
+export function createConversationStore(initial = {}, { diagnostics, submissionJournal } = {}) {
   let generation = 0, serial = 0;
   const state = {
     context: null, revision: 0, turns: new Map(), order: [], entities: new Map(), aliases: new Map(),
@@ -35,6 +35,23 @@ export function createConversationStore(initial = {}, { diagnostics } = {}) {
     state.history = { initialized: false, cursor: null };
     state.revision = 0; state.order = []; state.queue = []; state.activeTurnId = ''; state.usage = null;
     for (const key of ['turns', 'entities', 'aliases', 'submissions', 'clients', 'approvals']) state[key].clear();
+    for (const saved of submissionJournal?.read(state.context) || []) {
+      submit(saved);
+      const record = state.submissions.get(saved.clientUserMessageId), entity = state.entities.get(record.key);
+      record.status = saved.status === 'failed' ? 'failed' : 'awaiting-confirmation';
+      if (saved.turnId) {
+        // Until native history or an event identifies this turn again, show a
+        // recovery copy at the bottom rather than inventing a historical turn.
+        record.recoveryTurnId = saved.turnId;
+        // A streamed native ID is useful for reconciliation, but only a fresh
+        // native history read can confirm that this input was saved durably.
+        if (saved.itemId) {
+          const alias = nativeAlias(saved.turnId, saved.itemId);
+          state.aliases.set(alias, entity.key); entity.aliases.add(alias);
+          record.nativeItemId = saved.itemId;
+        }
+      }
+    }
     return state.context;
   }
   function isCurrent(context) {
@@ -88,6 +105,7 @@ export function createConversationStore(initial = {}, { diagnostics } = {}) {
     const record = state.submissions.get(String(clientId));
     if (!record) return null;
     record.status = 'accepted'; record.turnId = turnId || record.turnId; record.version = state.revision;
+    delete record.recoveryTurnId;
     state.queue = state.queue.filter(id => id !== record.clientUserMessageId);
     if (record.turnId) {
       const turn = ensureTurn(record.turnId), entity = state.entities.get(record.key);
@@ -99,6 +117,7 @@ export function createConversationStore(initial = {}, { diagnostics } = {}) {
         if (opening && !opening.data.clientId) {
           for (const alias of opening.aliases) { state.aliases.set(alias, entity.key); entity.aliases.add(alias) }
           mergeFields(entity.data, opening.data, entity.fields, {});
+          entity.inputPersisted ||= opening.inputPersisted;
           turn.order = turn.order.map(key => key === opening.key ? entity.key : key).filter((key, index, all) => all.indexOf(key) === index);
           state.entities.delete(opening.key);
         }
@@ -115,6 +134,7 @@ export function createConversationStore(initial = {}, { diagnostics } = {}) {
   }
   function upsert(turnId, item, event = {}) {
     if (!item?.id || !turnId) return null;
+    bindRecoveredSubmissions(turnId);
     const turn = ensureTurn(turnId), clientId = item.clientId || item.clientUserMessageId;
     let entity = lookup(turnId, item.id), submission = clientId && state.submissions.get(String(clientId));
     if (submission) entity = state.entities.get(submission.key);
@@ -133,6 +153,7 @@ export function createConversationStore(initial = {}, { diagnostics } = {}) {
     const alias = nativeAlias(turnId, item.id);
     state.aliases.set(alias, entity.key); entity.aliases.add(alias);
     (entity.sources ||= new Set()).add(event.source || 'poll');
+    if (item.type === 'userMessage' && populated(item.content) && ['history', 'poll'].includes(event.source) && !String(item.id).startsWith('local-')) entity.inputPersisted = true;
     entity.uncertain = entity.sources.size === 1 && entity.sources.has('live') && turn.unverifiedIds.has(String(item.id));
     if (clientId) state.clients.set(String(clientId), entity.key);
     if (mergeFields(entity.data, item, entity.fields, event)) { entity.version = state.revision; turn.version = state.revision }
@@ -144,6 +165,7 @@ export function createConversationStore(initial = {}, { diagnostics } = {}) {
   function mergeTurn(snapshot, event) {
     if (!snapshot?.id) return;
     const turn = ensureTurn(snapshot.id);
+    bindRecoveredSubmissions(turn.id);
     if (event.source === 'poll' && event.coverage === 'full') turn.needsReconcile = false;
     if (mergeFields(turn.data, snapshot, turn.fields, event)) turn.version = state.revision;
     if (event.coverage !== 'notLoaded') {
@@ -223,6 +245,28 @@ export function createConversationStore(initial = {}, { diagnostics } = {}) {
     state.queue.push(clientId);
     if (confirmed) accept(clientId, confirmed.turnId);
   }
+  function persistSubmissions() {
+    if (!submissionJournal) return;
+    for (const record of state.submissions.values()) {
+      const entity = state.entities.get(record.key);
+      if (entity.inputPersisted) {
+        if (record.journalState !== 'persisted' && submissionJournal.remove(state.context, record.clientUserMessageId)) record.journalState = 'persisted';
+        continue;
+      }
+      const itemId = !String(entity.data.id).startsWith('local-') ? entity.data.id : record.nativeItemId;
+      const turnId = record.turnId || record.recoveryTurnId;
+      const signature = JSON.stringify([record.status, turnId, itemId]);
+      if (record.journalState === signature) continue;
+      if (submissionJournal.write(state.context, {
+        clientUserMessageId: record.clientUserMessageId, input: record.input, kind: record.kind,
+        status: record.status, ...(turnId ? { turnId } : {}),
+        ...(itemId ? { itemId } : {}),
+      })) record.journalState = signature;
+    }
+  }
+  function bindRecoveredSubmissions(turnId) {
+    for (const record of state.submissions.values()) if (record.recoveryTurnId === turnId) accept(record.clientUserMessageId, turnId);
+  }
   function reduce(event) {
     if (!event || !isCurrent(event.context) || event.threadId && event.threadId !== state.context?.threadId) { diagnostics?.record(event, state, 'stale-context'); return false }
     if (state.retiredTurns.has(event.turnId || event.turn?.id)) { diagnostics?.record(event, state, 'retired-turn'); return false }
@@ -260,6 +304,17 @@ export function createConversationStore(initial = {}, { diagnostics } = {}) {
         upsert(event.turnId, { ...entity.data, terminalInputBuffer: buffer, commandActions: [...(entity.data.commandActions || []), ...commands] }, event); break;
       }
       case 'submit': submit(event); break;
+      case 'discardSubmission': {
+        const clientId = String(event.clientUserMessageId), record = state.submissions.get(clientId), entity = record && state.entities.get(record.key);
+        if (!entity || !String(entity.data.id).startsWith('local-')) break;
+        const turn = state.turns.get(entity.turnId);
+        if (turn) { turn.order = turn.order.filter(key => key !== entity.key); turn.version = state.revision }
+        for (const alias of entity.aliases) state.aliases.delete(alias);
+        state.entities.delete(entity.key); state.clients.delete(clientId); state.submissions.delete(clientId);
+        state.queue = state.queue.filter(id => id !== clientId);
+        submissionJournal?.remove(state.context, clientId);
+        break;
+      }
       case 'accepted': accept(event.clientUserMessageId, event.turnId, event); if (event.turn) mergeTurn(event.turn, event); break;
       case 'delivery': {
         const record = state.submissions.get(String(event.clientUserMessageId));
@@ -334,6 +389,7 @@ export function createConversationStore(initial = {}, { diagnostics } = {}) {
       default: diagnostics?.record(event, state, 'unknown-event'); return false;
     }
     if (event.turnId && state.turns.has(event.turnId)) rebuildReasoning(state.turns.get(event.turnId));
+    persistSubmissions();
     diagnostics?.record(event, state);
     if (!event.silent) for (const listener of listeners) listener(event, state);
     return true;

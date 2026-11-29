@@ -5,7 +5,7 @@ import lottie from 'lottie-web/build/player/lottie_light.js';
 
 // Content and interaction presenters. All arguments are view caches, display
 // helpers, or explicit user-action callbacks; no protocol merging occurs here.
-export function createConversationPresentation({state, $, t, profileStorage, shortPath, imageCwd, activeTurnId, submitEditedUserMessage, forkConversationAt, toast, icons, reviewLineHtml, escapeHtml}) {
+export function createConversationPresentation({state, $, t, profileStorage, shortPath, imageCwd, activeTurnId, submitEditedUserMessage, restoreSubmittedInput, discardSubmittedInput, forkConversationAt, toast, icons, reviewLineHtml, escapeHtml}) {
 function formatWorkedDuration(durationMs){if(!Number.isFinite(durationMs)||durationMs<0)return null;const seconds=Math.floor(durationMs/1000);if(seconds<=60)return null;const minutes=Math.floor(seconds/60),rest=seconds%60;return rest?`${minutes}m ${rest}s`:`${minutes}m`}
 function turnDurationMs(turn={}){if(Number.isFinite(turn.durationMs))return turn.durationMs;if(Number.isFinite(turn.startedAt)&&Number.isFinite(turn.completedAt))return Math.max(0,(turn.completedAt-turn.startedAt)*1000);if(Number.isFinite(turn.startedAtMs)&&Number.isFinite(turn.completedAtMs))return Math.max(0,turn.completedAtMs-turn.startedAtMs);return undefined}
 function codexErrorType(error){const info=error?.codexErrorInfo;if(!info)return'';const key=typeof info==='string'?info:Object.keys(info)[0],details=typeof info==='object'?info[key]:null,labels={contextWindowExceeded:'Context window exceeded',sessionBudgetExceeded:'Session budget exceeded',usageLimitExceeded:'Usage limit exceeded',rateLimitExceeded:'Rate limit exceeded',serverOverloaded:'Server overloaded',cyberPolicy:'Blocked by cyber safety policy',misalignmentPolicyViolation:'Blocked by safety policy',httpConnectionFailed:'HTTP connection failed',responseStreamConnectionFailed:'Response stream connection failed',internalServerError:'Internal server error',unauthorized:'Unauthorized',badRequest:'Bad request',threadRollbackFailed:'Thread rollback failed',sandboxError:'Sandbox error',responseStreamDisconnected:'Response stream disconnected',responseTooManyFailedAttempts:'Too many failed response attempts',activeTurnNotSteerable:'Active turn cannot be steered',other:'Other API error'},label=t(labels[key]||key),rawStatus=details?.httpStatusCode,httpStatus=rawStatus==null?NaN:Number(rawStatus);return Number.isFinite(httpStatus)?`${label} (HTTP ${httpStatus})`:label}
@@ -16,7 +16,28 @@ function messageActionButton(label,icon){const button=document.createElement('bu
 function syncMessageActionAvailability(){const busy=Boolean(activeTurnId());for(const button of document.querySelectorAll('.message-action-button:not([data-copy-response])'))button.disabled=busy}
 function cancelUserMessageEdit(turn){turn.classList.remove('editing');turn.querySelector('.user-message-editor')?.remove();turn.querySelector('.message-action-button')?.focus()}
 function beginUserMessageEdit(turn){if(activeTurnId()||!state.active?.id)return;for(const other of document.querySelectorAll('.user-turn.editing'))cancelUserMessageEdit(other);const text=turn.querySelector('.user-message')?.textContent||'',form=document.createElement('form');form.className='user-message-editor';form.innerHTML='<textarea aria-label="Edit message" rows="1"></textarea><div class="user-message-editor-actions"><button type="button" class="user-message-edit-cancel">Cancel</button><button type="submit" class="user-message-edit-submit">Send</button></div>';const textarea=form.querySelector('textarea');textarea.value=text;const resize=()=>{textarea.style.height='auto';textarea.style.height=Math.min(260,textarea.scrollHeight)+'px'};textarea.oninput=resize;textarea.onkeydown=event=>{if(event.key==='Escape'){event.preventDefault();cancelUserMessageEdit(turn)}else if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();form.requestSubmit()}};form.querySelector('.user-message-edit-cancel').onclick=()=>cancelUserMessageEdit(turn);form.onsubmit=event=>{event.preventDefault();submitEditedUserMessage(turn,textarea.value.trim())};turn.append(form);turn.classList.add('editing');requestAnimationFrame(()=>{resize();textarea.focus();textarea.setSelectionRange(textarea.value.length,textarea.value.length)})}
-function renderUserMessageActions(turn,item,turnId){turn.dataset.turnId=turnId;turn.dataset.itemId=item.id;let actions=turn.querySelector('.message-actions');const persisted=!String(item.id).startsWith('local-')&&turnId!=='optimistic';if(!persisted){actions?.remove();return}if(!actions){actions=document.createElement('div');actions.className='message-actions user-message-actions';const edit=messageActionButton('Edit','pencil');edit.onclick=()=>beginUserMessageEdit(turn);actions.append(edit);turn.append(actions)}}
+function renderUserMessageActions(turn,item,turnId){
+  turn.dataset.turnId=turnId;turn.dataset.itemId=item.id;
+  const local=String(item.id).startsWith('local-'),persisted=!local&&turnId!=='optimistic';
+  const recoverable=local&&(turnId!=='optimistic'||['failed','awaiting-confirmation'].includes(turn.dataset.delivery));
+  const kind=persisted?'edit':recoverable?'recovery':'';
+  let actions=turn.querySelector('.message-actions'),note=turn.querySelector('.user-message-recovery');
+  if(actions?.dataset.kind!==kind){actions?.remove();actions=null}
+  turn.classList.toggle('unconfirmed-user-turn',recoverable);
+  if(!recoverable)note?.remove();
+  else if(!note){note=document.createElement('div');note.className='user-message-recovery';note.textContent=t('Unconfirmed local copy');turn.append(note)}
+  if(!kind||actions)return;
+  actions=document.createElement('div');actions.className='message-actions user-message-actions';actions.dataset.kind=kind;
+  if(persisted){const edit=messageActionButton('Edit','pencil');edit.onclick=()=>beginUserMessageEdit(turn);actions.append(edit)}
+  else{
+    const restore=messageActionButton(t('Restore to input'),'pencil');restore.classList.add('restore-input-button');
+    const label=document.createElement('span');label.textContent=t('Restore to input');restore.append(label);
+    restore.onclick=()=>restoreSubmittedInput(item.clientId);
+    const discard=messageActionButton(t('Discard local copy'),'trash2');discard.onclick=()=>discardSubmittedInput(item.clientId);
+    actions.append(restore,discard);
+  }
+  turn.append(actions);
+}
 async function writeClipboardText(text){
   if(navigator.clipboard?.writeText){try{await navigator.clipboard.writeText(text);return}catch{}}
   // HTTP LAN access may not expose the Clipboard API. Preserve focus and the

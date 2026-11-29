@@ -3089,6 +3089,21 @@ body {
   width: 14px;
   height: 14px;
 }
+.user-message-recovery {
+  margin-top: 4px;
+  color: var(--app-text-tertiary);
+  font-size: 12px;
+}
+.unconfirmed-user-turn>.message-actions {
+  opacity: 1;
+}
+.restore-input-button {
+  display: inline-flex;
+  width: auto;
+  gap: 4px;
+  padding: 0 6px;
+  font-size: 12px;
+}
 .assistant-message-actions {
   justify-content: flex-start;
 }

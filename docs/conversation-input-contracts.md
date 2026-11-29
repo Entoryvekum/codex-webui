@@ -10,7 +10,8 @@ runtime selection, while provider visibility remains enforced by the server.
 | `turn/started`, `turn/completed` | Native turn ID; lifecycle order | Empty items preserve earlier facts. Terminal status is monotonic within a branch generation. |
 | `item/*` notifications | Native item ID, turn ID, in-stream causal order | Item snapshots merge known fields. Unidentified deltas are appended once per delivered event; equal text does not identify duplicate events. |
 | Local submission | Stable client-generated ID sent to Codex | Retained immediately. `clientId` binds a confirmed user item to this entity. |
-| `turn/start`, `turn/steer` result | Returned native turn / expected turn for steering | Acceptance can arrive before RPC completion; a late response cannot undo acceptance. |
+| `turn/start`, `turn/steer` result | Returned native turn / expected turn for steering | Acceptance can arrive before RPC completion; a late response cannot undo acceptance. Acknowledgment does not prove the user item has reached native history. |
+| Browser input recovery | Profile, thread and stable client message ID; separate storage keys per submission | Preserve unconfirmed input across refresh/navigation. Only a populated native history user item clears it automatically. Restore without sending, reverting or fabricating history; reconnect to a known turn only when native data identifies it again. |
 | `thread/queue/add`, `thread/queue/list` | Queue submission ID and client message ID; server list order | Queued does not mean accepted. Disappearance alone is unknown, not deletion or delivery. |
 | Successful revert / navigation | New local context generation | Invalidates pending reads and effects even for the same thread ID. Does not cancel remote work. |
 | Transport error | No reliable negative acknowledgment | Keep content awaiting confirmation. Only explicit rejection permits a failed state; never automatically resend unknown submissions. |

@@ -533,6 +533,66 @@ describe('approval model picker',()=>{
   },30000);
 });
 
+describe('interrupted inputs missing from native history',()=>{
+  for(const transport of ['ws','sse'])for(const includeTurn of [true,false])test(`${transport} preserves input when native history ${includeTurn?'includes':'omits'} the aborted turn and restores without sending or reverting`,async()=>{
+    const threadId='interrupted-input',turnId='interrupted-turn',text='Keep this input when interrupted before native history saves it.';
+    const nativeTurn={id:turnId,status:'interrupted',items:[]};
+    const handleRpc=(payload:any)=>{
+      if(payload.method==='thread/list')return rpcReply(payload,{data:[{id:threadId,cwd:'/tmp/shared-project',name:'Recovery fixture'}]});
+      if(payload.method==='thread/turns/list')return rpcReply(payload,{data:includeTurn?[nativeTurn]:[],nextCursor:null});
+      if(payload.method==='turn/start')return rpcReply(payload,{turn:{id:turnId,status:'inProgress',items:[]}});
+      return historyRpcResult(payload);
+    };
+    const original=await createTab(transport,threadId,handleRpc,{profile:'bifrost'});
+    let refreshed:any;
+    const saved=(tab:any)=>Object.fromEntries(Array.from({length:tab.dom.window.localStorage.length},(_,index)=>{
+      const key=tab.dom.window.localStorage.key(index);return [key,tab.dom.window.localStorage.getItem(key)];
+    }));
+    try{
+      original.api.state.active.canAcceptDirectInput=true;
+      original.document.querySelector('#prompt').value=text;
+      original.document.querySelector('#composer').dispatchEvent(new original.dom.window.Event('submit',{bubbles:true,cancelable:true}));await flushUi();
+      original.emit({type:'codex/notification',payload:{method:'turn/completed',params:{threadId,turn:nativeTurn}}});
+      expect(original.document.querySelector('[aria-label="Restore to input"]').disabled).toBe(false);
+      const storage=saved(original),keys=Object.keys(storage).filter(key=>key.startsWith('codex-webui-unconfirmed-input:'));
+      expect(keys).toHaveLength(1);
+      refreshed=await createTab(transport,threadId,handleRpc,{profile:'bifrost',thread:threadId,restoreThread:true,storage});
+      await refreshed.api.loadInitial();await flushUi();
+      const bubbles=refreshed.document.querySelectorAll('.user-message');
+      expect(bubbles).toHaveLength(1);expect(bubbles[0].textContent).toBe(text);
+      expect(refreshed.document.querySelector('.user-message-recovery').textContent).toBe('Unconfirmed local copy');
+      if(includeTurn)expect(refreshed.document.querySelector('[data-worked-for-divider]').hidden).toBe(false);
+      else expect(refreshed.document.querySelector('.native-turn-timeline')).toBeNull();
+      const before=refreshed.calls.length;
+      const prompt=refreshed.document.querySelector('#prompt'),restore=refreshed.document.querySelector('[aria-label="Restore to input"]');
+      prompt.value='Existing draft';restore.click();expect(prompt.value).toBe('Existing draft');
+      prompt.value='';restore.click();expect(prompt.value).toBe(text);expect(refreshed.calls).toHaveLength(before);
+      expect(refreshed.dom.window.localStorage.getItem(keys[0])).not.toBeNull(); // Another refresh is still safe.
+      refreshed.document.querySelector('[aria-label="Discard local copy"]').click();
+      expect(refreshed.document.querySelectorAll('.user-message')).toHaveLength(0);
+      expect(refreshed.dom.window.localStorage.getItem(keys[0])).toBeNull();expect(prompt.value).toBe(text);
+      expect(refreshed.calls.some(call=>['turn/start','turn/steer','turn/interrupt','thread/revert','thread/queue/start'].includes(call.method))).toBe(false);
+    }finally{original.dom.window.close();refreshed?.dom.window.close()}
+  },30000);
+
+  test('late native confirmation replaces recovery controls with the normal edit button and clears storage',async()=>{
+    const tab=await createTab('ws','confirmed-input',payload=>payload.method==='turn/start'?rpcReply(payload,{turn:{id:'confirmed-turn',status:'inProgress',items:[]}}):historyRpcResult(payload),{profile:'bifrost'});
+    try{
+      tab.api.state.active.canAcceptDirectInput=true;
+      tab.document.querySelector('#prompt').value='A delayed native input confirmation.';
+      tab.document.querySelector('#composer').dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));await flushUi();
+      const clientId=tab.calls.find(call=>call.method==='turn/start').params.clientUserMessageId;
+      tab.api.syncTurnSnapshot({id:'confirmed-turn',status:'interrupted',items:[]});
+      expect(tab.document.querySelector('[aria-label="Restore to input"]')).not.toBeNull();
+      tab.api.syncTurnSnapshot({id:'confirmed-turn',status:'interrupted',items:[{id:'confirmed-user',clientId,type:'userMessage',content:[{type:'text',text:'A delayed native input confirmation.'}]}]});
+      expect(tab.document.querySelectorAll('.user-message')).toHaveLength(1);
+      expect(tab.document.querySelector('[aria-label="Restore to input"]')).toBeNull();expect(tab.document.querySelector('.user-message-recovery')).toBeNull();
+      expect(tab.document.querySelector('.user-turn [aria-label="Edit"]').disabled).toBe(false);
+      expect(Object.keys(tab.dom.window.localStorage).some(key=>key.startsWith('codex-webui-unconfirmed-input:'))).toBe(false);
+    }finally{tab.dom.window.close()}
+  },30000);
+});
+
 describe('copy assistant responses',()=>{
   test('copies the selected response Markdown beside Fork while another turn is running',async()=>{
     const tab=await createTab('ws','copy-thread'),copied:string[]=[];

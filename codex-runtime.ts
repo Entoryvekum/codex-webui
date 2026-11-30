@@ -8,6 +8,7 @@ import { unifiedDiffFromFileChanges } from "./public/codex-surfaces.js";
 import { rpcErrorPayload } from "./public/bridge-errors.js";
 import { resolveSafeRegularFile, isAllowedBrowserRpcMethod } from "./server-security.js";
 import { LiveSessionStore } from "./live-session-service.js";
+import { SessionActivityReader } from "./session-activity-service.js";
 import { createAccountIdentityLoader, resolveAccountIdentity, type AccountIdentity } from "./profile-service.js";
 import { normalizeApprovalModel, type ApprovalModelRouter } from "./approval-model-router.js";
 
@@ -39,6 +40,8 @@ export class CodexRuntime {
   private readonly liveSessions = new LiveSessionStore();
   private readonly threadPaths = new Map<string, string>();
   private readonly threadProviders = new Map<string, string>();
+  private readonly threadStatuses = new Map<string, any>();
+  private readonly sessionActivity = new SessionActivityReader();
   private codexSessionsRoot: string;
   private modelProvider = "openai";
   private fastModeEnabled = true;
@@ -97,6 +100,7 @@ export class CodexRuntime {
       for (const item of this.pending.values()) item.reject(new Error("Codex app-server exited"));
       this.pending.clear();
       this.pendingServerRequests.clear();
+      this.threadStatuses.clear();
       if (this.codex === child) this.codex = null;
       if (this.options.isShuttingDown()) {
         this.dispose();
@@ -218,16 +222,27 @@ export class CodexRuntime {
         if (method === "turn/start" || method === "thread/queue/start") {
           this.options.approvalModelRouter?.set(params.threadId, approvalModel);
         }
-        const result = message.method === "host/thread/live"
+        const result = method === "host/thread/activity"
+          ? await this.readThreadActivities(params.threadIds)
+          : message.method === "host/thread/live"
           ? await this.readLiveThread(params.threadId)
           : await this.request(message.method, params);
         if (method === "thread/delete") {
           this.options.approvalModelRouter?.forget(params.threadId);
           this.threadPaths.delete(params.threadId);
           this.threadProviders.delete(params.threadId);
+          this.threadStatuses.delete(params.threadId);
         }
         if (["thread/list", "thread/read", "thread/start", "thread/resume", "thread/fork", "thread/revert"].includes(method)) this.assertResultProvider(result);
         this.recordThreadPathsFromRpc(result);
+        if (method === "thread/list" && Array.isArray(result.data)) {
+          for (let start = 0; start < result.data.length; start += 200) {
+            const page = result.data.slice(start, start + 200);
+            const overview = await this.readThreadActivities(page.map((thread: any) => thread.id));
+            const activities = new Map(overview.data.map((entry: any) => [entry.id, entry.activity]));
+            for (const thread of page) thread.activity = activities.get(thread.id) || 'unknown';
+          }
+        }
         if (["thread/read", "thread/resume", "thread/turns/list"].includes(method)) this.restoreRolloutMetadata(params, result);
         this.recordReviewDiffsFromRpc(message.method, params, result);
         return { type: "rpc/result", id, result: method === "model/list" ? {...result, fastModeEnabled: this.fastModeEnabled} : result };
@@ -294,9 +309,11 @@ export class CodexRuntime {
     if (!message.method) return;
     if (message.method === "account/updated") this.accountLoader.invalidate();
     if (message.method === "serverRequest/resolved") this.pendingServerRequests.delete(Number(message.params?.requestId));
+    if (message.method === "thread/status/changed") this.threadStatuses.set(message.params?.threadId, message.params?.status);
     if (message.method === "thread/deleted" && typeof message.params?.threadId === "string") {
       this.threadPaths.delete(message.params.threadId);
       this.threadProviders.delete(message.params.threadId);
+      this.threadStatuses.delete(message.params.threadId);
     }
     if (message.method === "turn/diff/updated") this.reviewDiffs.record(message.params || {});
     if (message.method === "item/fileChange/patchUpdated") this.recordFileChangeDiff(message.params || {});
@@ -328,6 +345,7 @@ export class CodexRuntime {
     for (const thread of threads) {
       if (typeof thread?.id === "string" && typeof thread?.path === "string") this.threadPaths.set(thread.id, thread.path);
       if (typeof thread?.id === "string" && typeof thread?.modelProvider === "string") this.threadProviders.set(thread.id, thread.modelProvider);
+      if (typeof thread?.id === "string" && thread.status) this.threadStatuses.set(thread.id, thread.status);
     }
   }
 
@@ -361,6 +379,16 @@ export class CodexRuntime {
     if (!safePath) throw new Error("Thread rollout is outside the Codex sessions directory");
     const { active, turn, lastEventAt, contextUsage } = this.liveSessions.read(safePath);
     return { active, turn, lastEventAt, contextUsage };
+  }
+
+  private async readThreadActivities(threadIds: unknown) {
+    if (!Array.isArray(threadIds) || threadIds.length > 200 || threadIds.some(id => typeof id !== 'string' || this.threadProviders.get(id) !== this.modelProvider)) throw new Error('Invalid activity thread ids');
+    const threads = [...new Set(threadIds)].map(id => {
+      let path: string | null = null;
+      try { const known = this.threadPaths.get(id); if (known) path = this.safeThreadPath(known) } catch { /* Show an unknown status for an inaccessible rollout. */ }
+      return { id, path, status: this.threadStatuses.get(id) };
+    });
+    return { data: await this.sessionActivity.read(threads) };
   }
 
   private safeThreadPath(path: string) {

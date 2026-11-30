@@ -5290,6 +5290,7 @@ body.sidebar-hidden .sidebar>div {
   line-height: 20px;
 }
 .thread-open {
+  position: relative;
   min-width: 0;
   height: 100%;
   display: flex;
@@ -5300,6 +5301,51 @@ body.sidebar-hidden .sidebar>div {
   color: inherit;
   text-decoration: none;
   text-align: left;
+}
+.thread-activity {
+  position: absolute;
+  left: 12px;
+  width: 12px;
+  height: 12px;
+  display: grid;
+  place-items: center;
+  color: var(--app-text-secondary);
+}
+.thread-activity .icon-slot,.thread-activity svg {
+  width: 12px;
+  height: 12px;
+}
+.thread-activity[data-activity=running] {
+  color: var(--app-success);
+}
+.thread-activity[data-activity=running] svg {
+  animation: spin 1s linear infinite;
+}
+.thread-activity[data-activity=waitingOnApproval],.thread-activity[data-activity=waitingOnUserInput] {
+  color: var(--warning);
+}
+.sidebar-project-count {
+  display: inline-flex;
+  min-width: 18px;
+  height: 18px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb,var(--app-success) 12%,transparent);
+  color: var(--app-success);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.sidebar-project-count.waiting {
+  background: color-mix(in srgb,var(--warning) 12%,transparent);
+  color: var(--warning);
+}
+.thread-activity[hidden],.sidebar-project-count[hidden],.sidebar-project-row[aria-expanded=true] .sidebar-project-count {
+  display: none;
+}
+@media (prefers-reduced-motion:reduce) {
+  .thread-activity[data-activity=running] svg { animation: none; }
 }
 .thread-more {
   width: 24px;

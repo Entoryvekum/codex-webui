@@ -22,6 +22,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { createTerminalConnection } from './terminal-connection.js';
 import { createFilesPanel } from './files-panel.js';
 import { createContextUsageView } from './context-usage.js';
+import { createThreadActivityTracker, nativeThreadActivity, threadActivityValue } from '../thread-activity.js';
 globalThis.__renderAssistantMarkdown = renderAssistantMarkdown;
 const $ = (s) => document.querySelector(s);
 const i18n=globalThis.__codexWebuiI18n||createI18n();
@@ -56,6 +57,7 @@ const profileStorage={
 let preferredPermissionMode=profileStorage.getItem('codex-webui-permission-mode')||'default';
 const state = { ws:null, events:null, transport:'connecting', wsFallbackTimer:null, rpcId:1, pending:new Map(), threads:[], active:null, speed:profileStorage.getItem('codex-webui-speed')||'default', fastModeEnabled:true, models:[], selectedModel:'', approvalModels:[], approvalModel:profileStorage.getItem('codex-webui-approval-model')||'', workspaceContext:null, projectless:false, composerMode:'local', planMode:false, permissionMode:preferredPermissionMode, permissionProfiles:[], permissionVisibility:{autoReview:profileStorage.getItem('codex-webui-permission-auto-review')==='true',fullAccess:profileStorage.getItem('codex-webui-permission-full-access')!=='false'}, goalMode:false, backgroundAgentsVisible:false, cloudStartingState:null, placeholderText:null, composerMentions:[], history:null, tokenUsage:new Map(), items:new Map(), turns:new Map(), activities:new Map(), activityItems:new Map(), sideTasks:new Map(), dividers:new Map(), changes:new Map(), requestCards:new Map(), pendingServerRequests:new Map(), motion:new Map(), turnDiffs:new Map(), activeReview:null, account:null, accountUsage:null, connected:false, everConnected:false, recovering:false, followConversationOutput:true, config:{home:'',defaultCwd:'',profile:codexProfile} };
 const conversationDiagnostics=createConversationDiagnostics();
+const threadActivities=createThreadActivityTracker();
 const submissionJournal=createSubmissionJournal({storage:()=>globalThis.localStorage,profile:codexProfile,onError:()=>toast(t('Could not save a local recovery copy'),5200)});
 const conversationStore=createConversationStore({profile:codexProfile},{diagnostics:conversationDiagnostics,submissionJournal});
 const restoredReasoningTokens=new Map();
@@ -150,7 +152,7 @@ function clearWsFallbackTimer(){clearTimeout(state.wsFallbackTimer);state.wsFall
 function rejectWebSocketPending(){for(const pending of state.pending.values())pending.reject(transportSwitchError());state.pending.clear()}
 async function postBridge(path,payload){try{const response=await fetch(profilePath(path),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload),cache:'no-store'}),data=await response.json().catch(()=>({}));if(!response.ok)throw createBridgeError(data.error||'Codex bridge request failed',data.code);return data}catch(error){if(error instanceof TypeError)markConnectionLost();throw error}}
 function renderConnectionStatus(){const notice=$('#connectionNotice');notice.hidden=!state.recovering;$('#connectionNoticeText').textContent=t('Reconnecting to Codex…')}
-function markConnectionLost(){state.connected=false;if(state.everConnected)state.recovering=true;setStatus('connecting',state.recovering?'Reconnecting to Codex…':'Connecting to Codex')}
+function markConnectionLost(){state.connected=false;threadActivities.disconnect();renderThreadActivities();if(state.everConnected)state.recovering=true;setStatus('connecting',state.recovering?'Reconnecting to Codex…':'Connecting to Codex')}
 function connectSse(){
   if(state.events)return;
   state.transport='sse';expectingServerRequestReplay=true;markConnectionLost();
@@ -443,7 +445,7 @@ async function submitThreadRename(event,threadId){
   finally{if(renamingThreadId===threadId){renamingThreadSaving=false;renderThreads()}else renamingThreadSaving=false}
 }
 function openThreadDeleteDialog(thread){const returnFocus=threadActionAnchor;closeThreadActionMenu();pendingDeleteThread={id:thread.id,title:titleOf(thread),returnFocus};$('#threadDeleteDescription').textContent=t('This will permanently delete “{title}”.',{title:pendingDeleteThread.title});const dialog=$('#threadDeleteDialog');if(!dialog.open)dialog.showModal();$('#confirmThreadDelete').focus()}
-function removeThreadFromState(threadId){state.threads=state.threads.filter(thread=>thread.id!==threadId);state.tokenUsage.delete(threadId);contextUsageMetadata.delete(threadId);if(profileStorage.getItem(ACTIVE_THREAD_STORAGE_KEY)===threadId)rememberActiveThread(null);if(state.active?.id===threadId)startNewTask();else renderThreads()}
+function removeThreadFromState(threadId){state.threads=state.threads.filter(thread=>thread.id!==threadId);threadActivities.remove(threadId);state.tokenUsage.delete(threadId);contextUsageMetadata.delete(threadId);if(profileStorage.getItem(ACTIVE_THREAD_STORAGE_KEY)===threadId)rememberActiveThread(null);if(state.active?.id===threadId)startNewTask();else renderThreads()}
 async function confirmThreadDelete(){
   const target=pendingDeleteThread;if(!target)return;const button=$('#confirmThreadDelete');button.disabled=true;button.setAttribute('aria-busy','true');
   try{await rpc('thread/delete',{threadId:target.id});removeThreadFromState(target.id);if($('#threadDeleteDialog').open)$('#threadDeleteDialog').close();pendingDeleteThread=null;toast(t('Chat deleted'))}
@@ -452,7 +454,8 @@ async function confirmThreadDelete(){
 }
 function threadListParams(cursor=undefined){const params={limit:THREAD_PAGE_SIZE,sortKey:'recency_at',sortDirection:'desc'};if(cursor)params.cursor=cursor;if(threadListQuery)params.searchTerm=threadListQuery;return params}
 async function loadThreadFirstPage(generation,resetScroll){
-  try{const result=await rpc('thread/list',threadListParams());if(generation!==threadListGeneration)return false;threadListCursor=result.nextCursor||null;threadListPages=1;threadListError='';applyThreadSummaries(result.data||[],'replace');if(resetScroll)document.querySelector('.sidebar-scroll').scrollTop=0;return true}
+  const activityVersion=threadActivities.beginRead();
+  try{const result=await rpc('thread/list',threadListParams());if(generation!==threadListGeneration)return false;threadListCursor=result.nextCursor||null;threadListPages=1;threadListError='';threadActivities.apply(result.data||[],activityVersion);applyThreadSummaries(result.data||[],'replace');if(resetScroll)document.querySelector('.sidebar-scroll').scrollTop=0;return true}
   catch{if(generation===threadListGeneration)threadListError=t('Could not load chats');return false}
   finally{if(generation===threadListGeneration){threadListLoading=false;renderThreads()}}
 }
@@ -462,11 +465,44 @@ function handleThreadSearchInput(){
 }
 async function loadMoreThreads(){
   if(threadListLoading||!threadListCursor)return;const generation=threadListGeneration,cursor=threadListCursor;threadListLoading=true;threadListError='';renderThreads();
-  try{const result=await rpc('thread/list',threadListParams(cursor));if(generation!==threadListGeneration||cursor!==threadListCursor)return;threadListCursor=result.nextCursor||null;threadListPages+=1;applyThreadSummaries(result.data||[],'append')}
+  const activityVersion=threadActivities.beginRead();
+  try{const result=await rpc('thread/list',threadListParams(cursor));if(generation!==threadListGeneration||cursor!==threadListCursor)return;threadListCursor=result.nextCursor||null;threadListPages+=1;threadActivities.apply(result.data||[],activityVersion);applyThreadSummaries(result.data||[],'append')}
   catch{if(generation===threadListGeneration)threadListError=t('Could not load more chats')}
   finally{if(generation===threadListGeneration){threadListLoading=false;renderThreads()}}
 }
 function handleThreadListScroll(){closeThreadActionMenu();const scroll=$('.sidebar-scroll');if(!threadListLoading&&!threadListError&&threadListCursor&&scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight<120)void loadMoreThreads()}
+const threadActivityLabels={running:'Chat is running',waitingOnApproval:'Waiting for approval',waitingOnUserInput:'Waiting for your response',unknown:'Status unavailable'};
+function sidebarThreadActivity(threadId){
+  if(!state.connected)return'unknown';
+  const requests=[...state.pendingServerRequests.values()].filter(request=>request.params?.threadId===threadId);
+  if(requests.some(request=>request.method.includes('requestApproval')))return'waitingOnApproval';
+  if(requests.length)return'waitingOnUserInput';
+  return threadActivities.get(threadId);
+}
+function renderThreadActivities(){
+  const counts=new Map();
+  for(const thread of state.threads){
+    const activity=sidebarThreadActivity(thread.id);
+    if(['running','waitingOnApproval','waitingOnUserInput'].includes(activity)){
+      const key=sidebarProjectKey(thread),count=counts.get(key)||{active:0,waiting:0};
+      count.active++;if(activity!=='running')count.waiting++;counts.set(key,count);
+    }
+  }
+  for(const row of document.querySelectorAll('#threadList .thread-item')){
+    const link=row.querySelector('.thread-open');if(!link)continue;
+    let marker=link.querySelector('.thread-activity');
+    if(!marker){marker=document.createElement('span');marker.className='thread-activity';marker.setAttribute('role','img');link.prepend(marker)}
+    const activity=sidebarThreadActivity(row.dataset.id),label=t(!state.connected?'Status unavailable while disconnected':threadActivityLabels[activity]||'Status unavailable');
+    marker.hidden=activity==='idle';marker.title=label;marker.setAttribute('aria-label',label);
+    if(marker.dataset.activity!==activity){marker.dataset.activity=activity;marker.innerHTML=activity==='idle'?'':codexIcon(activity==='running'?'loaderCircle':activity==='waitingOnApproval'?'shield':'circleHelp')}
+  }
+  for(const group of document.querySelectorAll('#threadList .sidebar-project-group')){
+    const heading=group.querySelector('.sidebar-project-row');let badge=heading.querySelector('.sidebar-project-count');
+    if(!badge){badge=document.createElement('span');badge.className='sidebar-project-count';heading.insertBefore(badge,heading.querySelector('.sidebar-project-chevron'))}
+    const count=counts.get(group.dataset.project)||{active:0,waiting:0};
+    badge.hidden=!count.active;badge.textContent=String(count.active);badge.classList.toggle('waiting',count.waiting>0);badge.title=t('{count} active chats',{count:count.active});badge.setAttribute('aria-label',badge.title);
+  }
+}
 function renderThreads(){
   closeThreadActionMenu();const list=$('#threadList'),q=$('#threadSearch').value.trim().toLowerCase(),groups=new Map;list.innerHTML='';
   if(renamingThreadId&&!state.threads.some(thread=>thread.id===renamingThreadId)){renamingThreadId=null;renamingThreadDraft='';renamingThreadSaving=false}
@@ -477,6 +513,7 @@ function renderThreads(){
   else if(threadListLoading){const loading=document.createElement('div');loading.className='thread-list-progress';loading.textContent=t('Loading more chats…');list.append(loading)}
   if(ordered.length&&!threadListLoading&&threadListError){const error=document.createElement('div');error.className='thread-list-progress error';error.textContent=threadListError;list.append(error)}
   if(state.connected&&!threadListLoading&&(threadListCursor||threadListError)){const more=document.createElement('button');more.type='button';more.className='thread-load-more';more.textContent=t(threadListError?'Try again':'Load more');more.onclick=()=>void(threadListError&&threadListPages===0?reloadThreadList(threadListQuery):loadMoreThreads());list.append(more)}
+  renderThreadActivities();
 }
 function createConversationHistory(threadId,initialCursor=null){
   return {threadId,initialCursor,cursor:null,initialized:false,metadataLoaded:false,loading:false,loadingAll:false,error:''};
@@ -624,6 +661,8 @@ async function applyActiveReviewPatch(){const review=state.activeReview;if(!revi
 
 function isActiveThreadEvent(p){return Boolean(state.active?.id)&&(!p.threadId||p.threadId===state.active.id)}
 function onNotification(method,p){
+  if(method==='thread/status/changed'){threadActivities.update(p.threadId,nativeThreadActivity(p.status)||'unknown');renderThreadActivities()}
+  if(method==='turn/started'||method==='turn/completed'){if(method==='turn/started')threadActivities.startTurn(p.threadId,p.turn?.id);else threadActivities.finishTurn(p.threadId,p.turn?.id);renderThreadActivities();refreshThreadsSoon()}
   if((method.startsWith('item/')||method.startsWith('turn/')||(method==='error'&&(p.threadId||p.turnId)))&&!isActiveThreadEvent(p))return;
   if(method==='thread/tokenUsage/updated'&&p.threadId&&p.threadId!==state.active?.id&&p.tokenUsage)recordContextUsage(p.threadId,p.tokenUsage);
   ensureConversationContext();
@@ -638,7 +677,7 @@ function onNotification(method,p){
   }
   if(method==='account/updated')loadAccount(true);
   else if(method==='account/rateLimits/updated'){state.accountUsage={rateLimits:p.rateLimits,rateLimitsByLimitId:null};if(settingsRoutePage()==='usage')renderAccountUsage()}
-  else if(method==='thread/started')prependThread(p.thread);
+  else if(method==='thread/started'){threadActivities.update(p.thread.id,threadActivityValue(p.thread));prependThread(p.thread)}
   else if(method==='thread/name/updated'){const name=p.threadName??p.name??null,thread=state.threads.find(item=>item.id===p.threadId);if(thread)thread.name=name;if(state.active?.id===p.threadId)state.active.name=name;renderThreads();renderHeader()}
   else if(method==='thread/deleted'){removeThreadFromState(p.threadId);if(pendingDeleteThread?.id===p.threadId){if($('#threadDeleteDialog').open)$('#threadDeleteDialog').close();pendingDeleteThread=null}}
   else if(method==='serverRequest/resolved')forgetPendingServerRequest(p.requestId);
@@ -651,6 +690,7 @@ function onNotification(method,p){
 function forgetPendingServerRequest(id,expected=null){
   const request=state.pendingServerRequests.get(id);if(expected&&request!==expected)return;
   state.pendingServerRequests.delete(id);ingestConversation({type:'resolved',id});approvalView.forget(id,request);
+  if(request?.params?.threadId){const threadId=request.params.threadId;if(['waitingOnApproval','waitingOnUserInput'].includes(threadActivities.get(threadId)))threadActivities.update(threadId,'running');renderThreadActivities();refreshThreadsSoon()}
 }
 
 function clearPendingServerRequests(){
@@ -662,6 +702,7 @@ function renderPendingServerRequests(){
 async function onServerRequest(req){
   const pending=state.pendingServerRequests.get(req.id);
   if(pending)req=pending;else state.pendingServerRequests.set(req.id,req);
+  if(!pending){threadActivities.update(req.params?.threadId,req.method.includes('requestApproval')?'waitingOnApproval':'waitingOnUserInput');renderThreadActivities()}
   if(!isActiveThreadEvent(req.params||{}))return;
   if(!conversationStore.state.approvals.has(req.id))ingestConversation({type:'approval',id:req.id,request:req});
   return approvalView.render(req);
@@ -823,10 +864,24 @@ async function submitPrompt(event){
   }
 }
 
-function threadSummarySignature(threads){return JSON.stringify(threads.map(thread=>[thread.id,thread.name,thread.preview,thread.cwd,thread.updatedAt,thread.recencyAt,thread.status]))}
-function applyThreadSummaries(threads,mode='replace'){const merged=mergeThreadSummaries(state.threads,threads,mode),nextSignature=threadSummarySignature(merged),changed=nextSignature!==threadListSignature;threadListSignature=nextSignature;state.threads=merged;const summary=state.active&&merged.find(thread=>thread.id===state.active.id);if(summary){const turns=state.active.turns;state.active={...state.active,...summary,turns};if(summary.status?.type==='active')scheduleActiveThreadSync(0)}if(changed)renderThreads()}
+function threadSummarySignature(threads){return JSON.stringify(threads.map(thread=>[thread.id,thread.name,thread.preview,thread.cwd,thread.updatedAt,thread.recencyAt]))}
+function applyThreadSummaries(threads,mode='replace'){const merged=mergeThreadSummaries(state.threads,threads,mode),nextSignature=threadSummarySignature(merged),changed=nextSignature!==threadListSignature;threadListSignature=nextSignature;state.threads=merged;const summary=state.active&&merged.find(thread=>thread.id===state.active.id);if(summary){const turns=state.active.turns;state.active={...state.active,...summary,turns};if(summary.status?.type==='active')scheduleActiveThreadSync(0)}if(changed)renderThreads();else renderThreadActivities()}
 function scheduleThreadListRefresh(delay=THREAD_LIST_POLL_MS){clearTimeout(threadListTimer);threadListTimer=setTimeout(refreshThreadList,document.visibilityState==='hidden'?Math.max(delay,8000):delay)}
-async function refreshThreadList(){if(threadListInFlight||threadListLoading||!state.connected){scheduleThreadListRefresh(1000);return}threadListInFlight=true;const generation=threadListGeneration,pages=threadListPages;try{const result=await rpc('thread/list',threadListParams());if(generation!==threadListGeneration)return;applyThreadSummaries(result.data||[],pages>1?'refresh':'replace');if(pages<=1)threadListCursor=result.nextCursor||null}catch{}finally{threadListInFlight=false;scheduleThreadListRefresh()}}
+async function refreshThreadList(){
+  if(threadListInFlight||threadListLoading||!state.connected){scheduleThreadListRefresh(1000);return}
+  threadListInFlight=true;const generation=threadListGeneration,pages=threadListPages,activityVersion=threadActivities.beginRead();
+  try{
+    const result=await rpc('thread/list',threadListParams());if(generation!==threadListGeneration)return;
+    threadActivities.apply(result.data||[],activityVersion);applyThreadSummaries(result.data||[],pages>1?'refresh':'replace');if(pages<=1)threadListCursor=result.nextCursor||null;
+    if(pages>1){
+      const refreshed=new Set((result.data||[]).map(thread=>thread.id)),older=state.threads.filter(thread=>!refreshed.has(thread.id)).map(thread=>thread.id);
+      for(let start=0;start<older.length;start+=200){
+        const version=threadActivities.beginRead(),overview=await rpc('host/thread/activity',{threadIds:older.slice(start,start+200)});
+        if(generation!==threadListGeneration)return;threadActivities.apply(overview.data||[],version);renderThreadActivities();
+      }
+    }
+  }catch{}finally{threadListInFlight=false;scheduleThreadListRefresh()}
+}
 function refreshThreadsSoon(){scheduleThreadListRefresh(600)}
 function resetActiveThreadSync(){conversationController.stopPolling()}
 function scheduleActiveThreadSync(delay=ACTIVE_THREAD_SYNC_IDLE_MS){if(state.active){ensureConversationContext();conversationController.schedulePoll(delay)}}
@@ -947,6 +1002,6 @@ function refreshLocalizedRuntime(){
 i18n.subscribe(refreshLocalizedRuntime);
 refreshLocalizedRuntime();
 $('#toggleSidePanel').onclick=()=>setSidePanelOpen($('#sidePanel').hidden);$('#toggleBottomPanel').onclick=()=>setBottomPanelOpen($('#bottomPanel').hidden);$('#closeBottomPanel').onclick=()=>setBottomPanelOpen(false);$('#toggleSidebar').onclick=()=>setSidebarOpen(mobileSidebarEnabled()?!$('#sidebar').classList.contains('mobile-open'):document.body.classList.contains('sidebar-hidden'));$('#closeSidePanel').onclick=()=>setSidePanelOpen(false);$('#closeSummaryPanel').onclick=()=>setSummaryPanelOpen(false);document.addEventListener('click',e=>{const target=e.target instanceof Element?e.target:null,image=target?.closest('[data-image-src]');if(image){e.preventDefault();openImageViewer(image.dataset.imageSrc,image.dataset.imageTitle||image.querySelector('img')?.alt||'Image',image.dataset.imagePath||'');return}if(target?.closest('a[data-file-download]'))return;const citation=target?.closest('a[data-file-reference]');if(!citation)return;e.preventDefault();dispatchEvent(new CustomEvent('codex-webui:file-reference',{detail:{path:citation.dataset.fileReference,lineStart:Number(citation.dataset.fileLineStart)||null,lineEnd:Number(citation.dataset.fileLineEnd)||null}}))});document.addEventListener('click',e=>{const path=e.composedPath();if(!path.includes($('#modelPicker')))closeModelMenu();if(!path.includes($('#approvalModelPicker')))closeApprovalModelMenu();if(!path.includes($('#permissionPicker')))closePermissionMenu();if(!path.includes($('#accountMenu'))&&!path.includes($('#accountButton')))toggleAccountMenu(false);if(!path.includes($('#sidebarHelpMenu'))&&!path.includes($('#sidebarHelpButton')))setSidebarHelpOpen(false)});document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible')return;scheduleThreadListRefresh(0);scheduleActiveThreadSync(0)});addEventListener('keydown',e=>{if(e.target instanceof Element&&e.target.closest('.terminal-host'))return;if(e.key==='Escape'){if($('#imageViewer').open){e.preventDefault();closeImageViewer();return}if($('#folderDialog').open||$('#fullAccessDialog').open)return;if(e.defaultPrevented)return;if(!$('#sidebarHelpMenu').hidden){e.preventDefault();setSidebarHelpOpen(false);return}if($('#settingsDialog').open){e.preventDefault();closeSettings();return}closeModelMenu();closeApprovalModelMenu();closePermissionMenu();toggleAccountMenu(false);if(document.body.classList.contains('side-panel-open'))setSidePanelOpen(false);else if(document.body.classList.contains('summary-panel-open'))setSummaryPanelOpen(false)}if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();startNewTask()}if((e.metaKey||e.ctrlKey)&&e.key==='b'){e.preventDefault();$('#toggleSidebar').click()}if((e.metaKey||e.ctrlKey)&&e.key==='j'){e.preventDefault();$('#toggleBottomPanel').click()}});addEventListener('resize',()=>{syncOverlayPanelMode();syncSidebarLayout();for(const terminalState of Object.values(terminalStates))requestAnimationFrame(()=>fitTerminal(terminalState))});
-globalThis.__codexWebuiDebug={notify:onNotification,request:onServerRequest,state,conversationStore,conversationController,exportConversationDiagnostics:()=>conversationDiagnostics.export(),browserState,navigateBrowser,renderChanges,renderAccount,renderHeader,refreshComposerPlaceholder,setProjectless,openImageViewer,openThread,loadInitial,startNewTask,setSidebarOpen,openSettings,closeSettings,settingsRoutePage,selectedPermission,permissionThreadPolicy,permissionTurnPolicy,modelRequestPolicy,setPermissionMode,setPermissionProfiles,setPermissionVisibility,chooseApprovalModel,renderPermissionMenu,filterAppModels,renderModels,syncTurnSnapshot,syncActiveThread,recordTurnReview,scrollOpenedThreadToBottom};
+globalThis.__codexWebuiDebug={notify:onNotification,request:onServerRequest,state,conversationStore,conversationController,exportConversationDiagnostics:()=>conversationDiagnostics.export(),browserState,navigateBrowser,renderChanges,renderAccount,renderHeader,refreshComposerPlaceholder,setProjectless,openImageViewer,openThread,loadInitial,refreshThreadList,startNewTask,setSidebarOpen,openSettings,closeSettings,settingsRoutePage,selectedPermission,permissionThreadPolicy,permissionTurnPolicy,modelRequestPolicy,setPermissionMode,setPermissionProfiles,setPermissionVisibility,chooseApprovalModel,renderPermissionMenu,filterAppModels,renderModels,syncTurnSnapshot,syncActiveThread,recordTurnReview,scrollOpenedThreadToBottom};
 async function boot(){const savedProject=profileStorage.getItem('codex-webui-project');syncSidebarLayout();syncPermissionControl();try{state.config=await fetch(profilePath('/api/config')).then(r=>r.json())}catch{}syncPermissionControl();if(savedProject==='~')setProjectless();else setWorkspace(savedProject||state.config.defaultCwd||'.');refreshComposerPlaceholder();const initialSettingsPage=settingsRoutePage();if(initialSettingsPage)showSettings(initialSettingsPage,{updateRoute:false});connect()}
 boot();

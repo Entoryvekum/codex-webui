@@ -919,6 +919,83 @@ function sendEditedMessage(tab:any,turnId:string,text:string){
   return {turn,form};
 }
 
+describe('sidebar session activity',()=>{
+  for(const transport of ['ws','sse'])test(`${transport} tracks background sessions and approvals without touching the open conversation`,async()=>{
+    const tab=await createTab(transport,'foreground',payload=>{
+      if(payload.method==='thread/list')return rpcReply(payload,{data:['foreground','background'].map(id=>({id,name:id,cwd:'/tmp/shared-project',activity:'idle'}))});
+      return historyRpcResult(payload);
+    },{profile:'bifrost'});
+    try{
+      tab.api.state.connected=true;await tab.api.loadInitial();
+      const marker=()=>tab.document.querySelector('.thread-item[data-id="background"] .thread-activity');
+      const link=tab.document.querySelector('.thread-item[data-id="background"] .thread-open');
+      expect(marker().hidden).toBe(true);
+      tab.document.querySelector('.thread-item[data-id="background"] .thread-more').click();
+      const initialText=tab.document.querySelector('#conversation').textContent;
+      tab.emit({type:'codex/notification',payload:{method:'turn/started',params:{threadId:'background',turn:{id:'background-turn',status:'inProgress',items:[]}}}});
+      expect(marker().dataset.activity).toBe('running');
+      expect(tab.document.querySelector('#threadActionMenu').hidden).toBe(false);
+      expect(tab.document.querySelector('.thread-item[data-id="background"] .thread-open')).toBe(link);
+      expect(tab.api.state.active.id).toBe('foreground');expect(tab.document.querySelector('#conversation').textContent).toBe(initialText);
+      const heading=tab.document.querySelector('.sidebar-project-row');
+      if(heading.getAttribute('aria-expanded')==='true')heading.click();
+      expect(heading.querySelector('.sidebar-project-count').textContent).toBe('1');
+      const request={id:880,method:'item/commandExecution/requestApproval',params:{threadId:'background',turnId:'background-turn',command:'pwd',availableDecisions:['accept','decline']}};
+      tab.emit({type:'codex/request',payload:request});
+      expect(marker().dataset.activity).toBe('waitingOnApproval');expect(tab.document.querySelectorAll('.approval-card')).toHaveLength(0);
+      tab.emit({type:'codex/notification',payload:{method:'serverRequest/resolved',params:{threadId:'background',requestId:880}}});
+      expect(marker().dataset.activity).toBe('running');
+      tab.emit({type:'codex/notification',payload:{method:'thread/status/changed',params:{threadId:'background',status:{type:'active',activeFlags:['waitingOnUserInput']}}}});
+      expect(marker().dataset.activity).toBe('waitingOnUserInput');
+      tab.emit({type:'codex/notification',payload:{method:'turn/completed',params:{threadId:'background',turn:{id:'background-turn',status:'completed',items:[]}}}});
+      expect(marker().hidden).toBe(true);expect(heading.querySelector('.sidebar-project-count').hidden).toBe(true);
+      expect(tab.calls.some(call=>['turn/start','turn/steer','turn/interrupt','thread/resume'].includes(call.method))).toBe(false);
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  test('late polling and disconnects cannot bring back a stopped session indicator',async()=>{
+    let release!:(value:any)=>void,delayed=false;
+    const tab=await createTab('ws','foreground',payload=>{
+      if(payload.method==='thread/list'){
+        if(delayed)return new Promise(resolve=>{release=resolve});
+        return rpcReply(payload,{data:[{id:'background',name:'Background',cwd:'/tmp/shared-project',activity:'running'}]});
+      }
+      return historyRpcResult(payload);
+    });
+    try{
+      tab.api.state.connected=true;await tab.api.loadInitial();delayed=true;
+      const pending=tab.api.refreshThreadList();await flushUi();
+      const marker=()=>tab.document.querySelector('.thread-activity');
+      tab.emit({type:'codex/notification',payload:{method:'turn/completed',params:{threadId:'background',turn:{id:'done',status:'completed',items:[]}}}});
+      const rpcCall=tab.calls.findLast(call=>call.method==='thread/list');
+      release(rpcReply(rpcCall,{data:[{id:'background',name:'Background',cwd:'/tmp/shared-project',activity:'running'}]}));await pending;
+      expect(marker().hidden).toBe(true);
+      const pendingBeforeDisconnect=tab.api.refreshThreadList();await flushUi();
+      tab.emit({type:'bridge/status',status:'disconnected'});
+      release(rpcReply(tab.calls.findLast(call=>call.method==='thread/list'),{data:[{id:'background',name:'Background',cwd:'/tmp/shared-project',activity:'running'}]}));await pendingBeforeDisconnect;
+      expect(marker().dataset.activity).toBe('unknown');expect(marker().title).toContain('disconnected');
+      delayed=false;tab.emit({type:'bridge/status',status:'connected'});await flushUi();
+      expect(marker().dataset.activity).toBe('running');
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  test('older loaded pages refresh activity in a small batch without reading their messages',async()=>{
+    const tab=await createTab('ws','foreground',payload=>{
+      if(payload.method==='thread/list')return rpcReply(payload,{data:[{id:payload.params.cursor?'older':'recent',name:'Chat',cwd:'/tmp/shared-project',activity:'idle'}],nextCursor:payload.params.cursor?null:'older-page'});
+      if(payload.method==='host/thread/activity')return rpcReply(payload,{data:[{id:'older',activity:'running'}]});
+      return historyRpcResult(payload);
+    });
+    try{
+      tab.api.state.connected=true;await tab.api.loadInitial();
+      tab.document.querySelector('.thread-load-more').click();await flushUi();
+      await tab.api.refreshThreadList();
+      expect(tab.calls.find(call=>call.method==='host/thread/activity').params).toEqual({threadIds:['older']});
+      expect(tab.document.querySelector('.thread-item[data-id="older"] .thread-activity').dataset.activity).toBe('running');
+      expect(tab.calls.some(call=>['thread/read','thread/turns/list','thread/resume'].includes(call.method))).toBe(false);
+    }finally{tab.dom.window.close()}
+  },30000);
+});
+
 describe('conversation history pagination',()=>{
   for(const transport of ['ws','sse'])for(const entry of ['sidebar','url'])test(`${transport} Bifrost opens from ${entry} when browser preference storage is full`,async()=>{
     const threadId='stored-bifrost-chat',cwd='/tmp/shared-project',storageQuota=2048;

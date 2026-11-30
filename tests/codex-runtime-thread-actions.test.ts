@@ -21,6 +21,33 @@ function threadActionRuntime() {
 }
 
 describe("Codex thread actions", () => {
+  test("lists activity without opening, resuming, or reading conversation bodies", async () => {
+    const runtime = threadActionRuntime(), internal = runtime as any, calls: string[] = [];
+    internal.request = async (method: string, params: any) => {
+      calls.push(method);expect(params.modelProviders).toEqual(['bifrost']);
+      return { data: [
+        { id: 'own-thread', modelProvider: 'bifrost', status: { type: 'active', activeFlags: ['waitingOnApproval'] } },
+        ...Array.from({ length: 200 }, (_, index) => ({ id: `idle-${index}`, modelProvider: 'bifrost', status: { type: 'idle' } })),
+      ] };
+    };
+    const response = await runtime.dispatchBrowserMessage({ type: 'rpc', id: 1, method: 'thread/list', params: { limit: 201 } });
+    expect(response.type).toBe('rpc/result');expect(response.result.data[0].activity).toBe('waitingOnApproval');
+    expect(response.result.data[200].activity).toBe('idle');expect(calls).toEqual(['thread/list']);
+    calls.length = 0;
+    internal.handleCodex({ method: 'thread/status/changed', params: { threadId: 'own-thread', status: { type: 'idle' } } });
+    const overview = await runtime.dispatchBrowserMessage({ type: 'rpc', id: 2, method: 'host/thread/activity', params: { threadIds: ['own-thread'] } });
+    expect(overview.result).toEqual({ data: [{ id: 'own-thread', activity: 'idle' }] });expect(calls).toEqual([]);
+  });
+
+  test("activity batches reject foreign, unknown and oversized thread selections", async () => {
+    const runtime = threadActionRuntime();
+    (runtime as any).request = async () => { throw new Error('no native calls allowed') };
+    for (const threadIds of [['other-thread'], ['unlisted-thread'], ['own-thread', 7], Array(201).fill('own-thread'), undefined]) {
+      const reply = await runtime.dispatchBrowserMessage({ type: 'rpc', id: 1, method: 'host/thread/activity', params: { threadIds } });
+      expect(reply.type).toBe('rpc/error');expect(reply.error).toContain('Invalid activity thread ids');
+    }
+  });
+
   test("applies speed before queue start without requiring API approval metadata", async () => {
     const runtime=threadActionRuntime(),internal=runtime as any,calls:any[]=[];
     internal.request=async(method:string,params:any)=>{calls.push({method,params});return {turn:{id:'turn'}}};

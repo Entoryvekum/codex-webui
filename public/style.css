@@ -830,6 +830,7 @@ svg {
   min-width: 0;
 }
 .composer-right {
+  position: relative;
   margin-left: auto;
 }
 .utility-button {
@@ -4156,20 +4157,21 @@ body {
   margin-left: 0;
 }
 .context-observation {
-  position: relative;
-  margin: 2px 0 4px;
+  min-width: 0;
+  margin-right: 3px;
 }
 .context-usage-trigger {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-wrap: nowrap;
+  gap: 4px;
   min-height: 24px;
   padding: 2px 4px;
   border-radius: 5px;
   font-size: 11px;
   color: var(--app-text-tertiary);
   text-align: left;
+  white-space: nowrap;
 }
 .context-usage-trigger:hover,.context-usage-trigger:focus-visible {
   background: var(--app-hover);
@@ -4184,7 +4186,7 @@ body {
 }
 .context-usage-panel {
   position: absolute;
-  left: 0;
+  right: 0;
   bottom: calc(100% + 6px);
   z-index: 80;
   width: min(340px,calc(100vw - 48px));
@@ -4564,7 +4566,14 @@ body {
     min-height: 62px;
   }
   .composer-footer {
-    overflow: hidden;
+    overflow: visible;
+  }
+  .context-usage-label {
+    display: none;
+  }
+  .context-usage-trigger {
+    max-width: 132px;
+    white-space: normal;
   }
   .composer-project-control {
     max-width: 128px;
@@ -4635,6 +4644,8 @@ body {
   .composer-left {
     min-width: 0;
     flex: 1;
+    flex-wrap: wrap;
+    row-gap: 4px;
   }
 }
 /* Composer permission surface and native side-panel utilities. */

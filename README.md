@@ -192,7 +192,7 @@ Undo/Reapply is deliberately restricted to the configured repository root.
 
 The shell mirrors Codex Desktop's separate Bottom Panel, Summary, and Task Side Panel controls. The right and bottom panels have independent PTY terminals. Files opens the active conversation's project directly and follows project switches, with directory navigation, refresh, read-only UTF-8 previews up to 1 MiB, and downloads. Filesystem access stays within the configured file roots and the selected project; symbolic links are excluded. File browsing does not change the selected project or send conversation messages.
 
-The Context row below the input shows the latest reported token usage, context window and percentage. Click for input, cached input, output and reasoning token details. Missing values stay unknown; compaction marks previous statistics until a new report arrives. History recovery reuses existing Codex logs without saving extra conversation data. Counts update when the model reports usage, rather than once per generated token.
+The Context indicator beside the dictation and send buttons shows the latest reported token usage, context window and percentage. Click for input, cached input, output and reasoning token details. Missing values stay unknown; compaction marks previous statistics until a new report arrives. History recovery reuses existing Codex logs without saving extra conversation data. Counts update when the model reports usage, rather than once per generated token.
 
 ## Architecture
 

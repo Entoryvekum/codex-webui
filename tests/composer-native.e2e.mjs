@@ -47,8 +47,9 @@ const contextUsage=await page.evaluate(()=>{
     detailsVisible:!details.hidden,
     hasExactCount:details.textContent.includes('80,000'),
     percent:details.querySelector('[role="meter"]').getAttribute('aria-valuenow'),
-    inComposer:Boolean(indicator.closest('#composer')),
-    beforeFooter:Boolean(indicator.compareDocumentPosition(document.querySelector('.composer-footer'))&Node.DOCUMENT_POSITION_FOLLOWING),
+    inComposerRight:indicator.parentElement.classList.contains('composer-right'),
+    beforeDictation:Boolean(indicator.compareDocumentPosition(document.querySelector('[data-composer-control="dictation"]'))&Node.DOCUMENT_POSITION_FOLLOWING),
+    beforeSend:Boolean(indicator.compareDocumentPosition(document.querySelector('#sendButton'))&Node.DOCUMENT_POSITION_FOLLOWING),
   };
 });
 
@@ -131,8 +132,9 @@ if(errors.length
   ||!contextUsage.detailsVisible
   ||!contextUsage.hasExactCount
   ||contextUsage.percent!=='40'
-  ||!contextUsage.inComposer
-  ||!contextUsage.beforeFooter
+  ||!contextUsage.inComposerRight
+  ||!contextUsage.beforeDictation
+  ||!contextUsage.beforeSend
   ||/^GPT-/i.test(home.triggerText||'')
   ||modelFilter.hasO3
   ||modelFilter.models.some(model=>!/^gpt(?:[-_.\s]|$)/i.test(model))

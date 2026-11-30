@@ -16,10 +16,10 @@ if(!build.success)throw new Error(`UI test build failed: ${build.logs.join('\n')
 const source=await build.outputs[0].text();
 const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
 
-async function createTab(transport:string,threadId:string,handleRpc?:(payload:any)=>any,tabOptions:{storage?:Record<string,string>;profile?:string;thread?:string;restoreThread?:boolean;account?:()=>Promise<Response>;approvalModelRouting?:boolean;resizeObserver?:any;files?:(url:URL)=>Response|Promise<Response>}={}){
+async function createTab(transport:string,threadId:string,handleRpc?:(payload:any)=>any,tabOptions:{storage?:Record<string,string>;storageQuota?:number;profile?:string;thread?:string;restoreThread?:boolean;account?:()=>Promise<Response>;approvalModelRouting?:boolean;resizeObserver?:any;files?:(url:URL)=>Response|Promise<Response>}={}){
   const url=new URL('http://codex-webui.test/');if(tabOptions.profile)url.searchParams.set('profile',tabOptions.profile);
   if(tabOptions.thread)url.searchParams.set('thread',tabOptions.thread);
-  const dom=new JSDOM(html,{url:url.href,runScripts:'outside-only'});
+  const dom=new JSDOM(html,{url:url.href,runScripts:'outside-only',storageQuota:tabOptions.storageQuota});
   const window=dom.window as any,calls:any[]=[];
   let socket:any,events:any;
   const rpcResult=async(payload:any)=>{
@@ -920,6 +920,40 @@ function sendEditedMessage(tab:any,turnId:string,text:string){
 }
 
 describe('conversation history pagination',()=>{
+  for(const transport of ['ws','sse'])for(const entry of ['sidebar','url'])test(`${transport} Bifrost opens from ${entry} when browser preference storage is full`,async()=>{
+    const threadId='stored-bifrost-chat',cwd='/tmp/shared-project',storageQuota=2048;
+    const storage:Record<string,string>={'codex-webui-locale':'en','codex-webui-project:profile:bifrost':cwd};
+    const used=Object.entries(storage).reduce((size,[key,value])=>size+key.length+value.length,0);
+    storage['quota-filler']='x'.repeat(storageQuota-used-'quota-filler'.length);
+    const tab=await createTab(transport,threadId,payload=>{
+      if(payload.method==='thread/list')return rpcReply(payload,{data:[{id:threadId,cwd,name:'Bifrost history'}]});
+      if(payload.method==='thread/read')return rpcReply(payload,{thread:{id:threadId,cwd,name:'Bifrost history'}});
+      if(payload.method==='thread/turns/list')return rpcReply(payload,{data:historyPage(0,2)});
+      return historyRpcResult(payload);
+    },{profile:'bifrost',restoreThread:true,thread:entry==='url'?threadId:undefined,storageQuota,storage});
+    try{
+      await tab.api.loadInitial();
+      const {window}=tab.dom;
+      if(entry==='sidebar'){
+        expect(tab.document.querySelector('#emptyState')).not.toBeNull();
+        const heading=tab.document.querySelector('.sidebar-project-row'),expanded=heading.getAttribute('aria-expanded');
+        heading.click();expect(heading.getAttribute('aria-expanded')).not.toBe(expanded);
+        heading.click();expect(heading.getAttribute('aria-expanded')).toBe(expanded);
+        tab.document.querySelector('.thread-open').click();await flushUi();
+      }
+      expect(tab.api.state.history.initialized).toBe(true);
+      expect(new URL(window.location.href).searchParams.get('thread')).toBe(threadId);
+      expect(tab.document.querySelector('#threadTitle').textContent).toBe('Bifrost history');
+      expect(tab.document.querySelector('#emptyState')).toBeNull();
+      expect(tab.document.querySelectorAll('.user-turn')).toHaveLength(2);
+      expect(window.localStorage.getItem('quota-filler')).toBe(storage['quota-filler']);
+      expect(tab.calls.some(call=>['turn/start','turn/steer','turn/interrupt','thread/resume','thread/queue/start'].includes(call.method))).toBe(false);
+      tab.api.startNewTask();await tab.api.loadInitial();
+      expect(tab.api.state.active).toBeNull();
+      expect(new URL(window.location.href).searchParams.has('thread')).toBe(false);
+    }finally{tab.dom.window.close()}
+  },30000);
+
   for(const transport of ['ws','sse']){
     test(`${transport} opens fifty newest turns and prepends pages without replacing live output`,async()=>{
       let releaseOlder!:(result:any)=>void;

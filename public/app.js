@@ -33,10 +33,25 @@ const profilePath=path=>withCodexProfile(path,codexProfile,location.origin);
 const threadPath=(id,path='/')=>withCodexThread(profilePath(path),id,location.origin);
 const routedThreadId=()=>new URLSearchParams(location.search).get('thread');
 const cacheBustPath=path=>{const url=new URL(path,location.origin);url.searchParams.set('v',String(Date.now()));return`${url.pathname}${url.search}`};
+// Preferences must never block navigation when browser storage is full or denied.
+// Keep failed writes in memory so this page still sees its latest selections.
+const preferenceFallback=new Map();
 const profileStorage={
-  getItem:key=>globalThis.localStorage.getItem(profileStorageKey(key,codexProfile)),
-  setItem:(key,value)=>globalThis.localStorage.setItem(profileStorageKey(key,codexProfile),value),
-  removeItem:key=>globalThis.localStorage.removeItem(profileStorageKey(key,codexProfile)),
+  getItem(key){
+    const name=profileStorageKey(key,codexProfile);
+    if(preferenceFallback.has(name))return preferenceFallback.get(name);
+    try{return globalThis.localStorage.getItem(name)}catch{return null}
+  },
+  setItem(key,value){
+    const name=profileStorageKey(key,codexProfile),text=String(value);
+    try{globalThis.localStorage.setItem(name,text);preferenceFallback.delete(name)}
+    catch{preferenceFallback.set(name,text)}
+  },
+  removeItem(key){
+    const name=profileStorageKey(key,codexProfile);
+    try{globalThis.localStorage.removeItem(name);preferenceFallback.delete(name)}
+    catch{preferenceFallback.set(name,null)}
+  },
 };
 let preferredPermissionMode=profileStorage.getItem('codex-webui-permission-mode')||'default';
 const state = { ws:null, events:null, transport:'connecting', wsFallbackTimer:null, rpcId:1, pending:new Map(), threads:[], active:null, speed:profileStorage.getItem('codex-webui-speed')||'default', fastModeEnabled:true, models:[], selectedModel:'', approvalModels:[], approvalModel:profileStorage.getItem('codex-webui-approval-model')||'', workspaceContext:null, projectless:false, composerMode:'local', planMode:false, permissionMode:preferredPermissionMode, permissionProfiles:[], permissionVisibility:{autoReview:profileStorage.getItem('codex-webui-permission-auto-review')==='true',fullAccess:profileStorage.getItem('codex-webui-permission-full-access')!=='false'}, goalMode:false, backgroundAgentsVisible:false, cloudStartingState:null, placeholderText:null, composerMentions:[], history:null, tokenUsage:new Map(), items:new Map(), turns:new Map(), activities:new Map(), activityItems:new Map(), sideTasks:new Map(), dividers:new Map(), changes:new Map(), requestCards:new Map(), pendingServerRequests:new Map(), motion:new Map(), turnDiffs:new Map(), activeReview:null, account:null, accountUsage:null, connected:false, everConnected:false, recovering:false, followConversationOutput:true, config:{home:'',defaultCwd:'',profile:codexProfile} };
@@ -566,8 +581,8 @@ async function loadAllConversationHistory(history){
 async function openThread(id,fallbackSummary=null){
   const requestId=conversationRequestGate.next(),listedSummary=state.threads.find(thread=>thread.id===id),summary=listedSummary||fallbackSummary;
   const deferred=Boolean(fallbackSummary&&!listedSummary),history=createConversationHistory(id);
-  if(!deferred){activateConversation({...summary,id},history);history.loading=true;renderConversationHistoryControl()}
   try{
+    if(!deferred){activateConversation({...summary,id},history);history.loading=true;renderConversationHistoryControl()}
     const result=await rpc('thread/read',{threadId:id,includeTurns:false});
     if(!conversationRequestGate.isCurrent(requestId))return false;
     history.metadataLoaded=true;

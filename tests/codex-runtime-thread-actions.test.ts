@@ -167,6 +167,7 @@ describe("Codex thread actions", () => {
       line({ type: "task_started", turn_id: "failed-turn", started_at: 10 })
       + line({ type: "task_complete", turn_id: "failed-turn", started_at: 10, completed_at: 13, duration_ms: 3000, error: { message: "Too many attempts.", codex_error_info: { response_too_many_failed_attempts: { http_status_code: 429 } } } })
       + line({ type: "task_started", turn_id: "stopped-turn", started_at: 20 })
+      + line({ type: "token_count", info: { last_token_usage: { total_tokens: 456, input_tokens: 400, output_tokens: 56 }, total_token_usage: { total_tokens: 9000 }, model_context_window: 1000 } })
       + line({ type: "turn_aborted", turn_id: "stopped-turn", started_at: 20, completed_at: 22, duration_ms: 2000, reason: "interrupted" }),
     );
     const runtime = new CodexRuntime("work", { defaultCwd: "/tmp", codexHome: "/tmp", defaultSessionsRoot: sessionsRoot, isShuttingDown: () => false, onChildExit: () => {} });
@@ -179,6 +180,9 @@ describe("Codex thread actions", () => {
         { id: "failed-turn", status: "failed", items: [], durationMs: 3000, startedAt: 10, completedAt: 13, error: { message: "Too many attempts.", codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } } } },
         { id: "stopped-turn", items: [], status: "interrupted", durationMs: 2000, startedAt: 20, completedAt: 22 },
       ]);
+      expect(response.result.contextUsage).toMatchObject({ tokenUsage: { last: { totalTokens: 456 }, total: { totalTokens: 9000 }, modelContextWindow: 1000 } });
+      const live = await runtime.dispatchBrowserMessage({ type: 'rpc', id: 81, method: 'host/thread/live', params: { threadId: 'history-thread' } });
+      expect(live.result).toMatchObject({ active: false, turn: null, contextUsage: { tokenUsage: { last: { totalTokens: 456 } } } });
     } finally { rmSync(sessionsRoot, { recursive: true, force: true }); }
   });
 });

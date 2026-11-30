@@ -7,6 +7,18 @@ import { LiveSessionStore, parseRollout } from "../live-session-service.js";
 const line = (type: string, payload: any, timestamp = "2026-08-11T06:26:25.000Z") => JSON.stringify({ timestamp, type, payload }) + "\n";
 
 describe("Desktop-style live session reader", () => {
+  test("recovers latest context statistics after completion and compaction without confusing cumulative totals", () => {
+    const directory = mkdtempSync(join(tmpdir(), 'codex-context-usage-')), path = join(directory, 'rollout.jsonl'), store = new LiveSessionStore();
+    const report = (tokens: number) => line('event_msg', { type: 'token_count', info: { last_token_usage: { total_tokens: tokens, input_tokens: tokens - 200, cached_input_tokens: 100, output_tokens: 200 }, total_token_usage: { total_tokens: 9000000 }, model_context_window: 128000 } });
+    try {
+      writeFileSync(path, line('event_msg', { type: 'task_started', turn_id: 'context-turn' }) + report(30000) + line('event_msg', { type: 'task_complete', turn_id: 'context-turn' }));
+      expect(store.read(path)).toMatchObject({ active: false, turn: null, contextUsage: { tokenUsage: { last: { totalTokens: 30000, cachedInputTokens: 100 }, total: { totalTokens: 9000000 }, modelContextWindow: 128000 }, awaitingUsageAfterCompaction: false } });
+      appendFileSync(path, line('compacted', {})); expect(store.read(path).contextUsage.awaitingUsageAfterCompaction).toBe(true);
+      appendFileSync(path, line('event_msg', { type: 'token_count', info: null })); expect(store.read(path).contextUsage.tokenUsage.last.totalTokens).toBe(30000);
+      appendFileSync(path, report(8000)); expect(store.read(path).contextUsage).toMatchObject({ tokenUsage: { last: { totalTokens: 8000 } }, awaitingUsageAfterCompaction: false });
+      expect(new LiveSessionStore().read(path).contextUsage.tokenUsage.last.totalTokens).toBe(8000);
+    } finally { rmSync(directory, { recursive: true, force: true }) }
+  });
   test("restores the opening prompt from canonical UserMessage records", () => {
     const content = [{ type: "text", text: "Inspect the loading path.", text_elements: [] }, { type: "image", url: "https://example.test/input.png" }];
     const state = parseRollout(

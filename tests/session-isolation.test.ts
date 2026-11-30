@@ -612,6 +612,85 @@ describe('project files panel',()=>{
   },30000);
 });
 
+describe('context usage observation',()=>{
+  const usage=(totalTokens=32000)=>({last:{totalTokens,inputTokens:totalTokens-2000,cachedInputTokens:20000,outputTokens:2000,reasoningOutputTokens:800},total:{totalTokens:9000000},modelContextWindow:128000});
+  for(const transport of ['ws','sse'])test(`${transport} exposes live context and marks pre-compaction statistics without using cumulative totals`,async()=>{
+    const tab=await createTab(transport,'context-thread',undefined,{profile:'bifrost'});
+    const notify=(method:string,params:any)=>tab.api.notify(method,{threadId:'context-thread',turnId:'context-turn',...params});
+    try{
+      const root=tab.document.querySelector('#contextUsage');expect(root.querySelector('button').textContent).toContain('— / —');
+      notify('thread/tokenUsage/updated',{tokenUsage:usage()});
+      expect(root.querySelector('button').textContent).toContain('32k / 128k · 25%');
+      root.querySelector('button').click();expect(root.querySelector('[role="dialog"]').hidden).toBe(false);
+      expect(root.querySelector('dl').textContent).toContain('32,000');expect(root.querySelector('dl').textContent).not.toContain('9,000,000');
+      notify('item/completed',{item:{id:'compact',type:'contextCompaction'}});
+      expect(root.querySelector('.context-usage-pending').hidden).toBe(false);
+      expect(root.querySelector('[role="dialog"]>strong').textContent).toBe('Last report before compaction');
+      notify('thread/tokenUsage/updated',{tokenUsage:usage(8000)});
+      expect(root.querySelector('button').textContent).toContain('8k / 128k · 6%');expect(root.querySelector('.context-usage-pending').hidden).toBe(true);
+      notify('thread/tokenUsage/updated',{threadId:'other-context',tokenUsage:usage(100000)});
+      expect(root.querySelector('button').textContent).toContain('8k / 128k');expect(tab.calls).toHaveLength(0);
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  for(const transport of ['ws','sse'])test(`${transport} restores context on a fresh page through the existing history request`,async()=>{
+    const tab=await createTab(transport,'restored-context',payload=>{
+      if(payload.method==='thread/turns/list')return rpcReply(payload,{data:[{id:'context-turn',status:'completed',items:[]}],nextCursor:null,contextUsage:{tokenUsage:usage(),updatedAt:'2026-11-30T12:00:00Z',awaitingUsageAfterCompaction:false}});
+      return historyRpcResult(payload);
+    },{profile:'bifrost',thread:'restored-context',restoreThread:true});
+    try{
+      await tab.api.loadInitial();await flushUi();
+      expect(tab.document.querySelector('#contextUsage button').textContent).toContain('32k / 128k · 25%');
+      expect(tab.calls.filter(call=>call.method==='thread/turns/list')).toHaveLength(1);
+      expect(tab.calls.some(call=>call.method==='host/thread/live')).toBe(false);
+      expect(tab.calls.some(call=>['turn/start','thread/resume'].includes(call.method))).toBe(false);
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  test('a history response older than a live update cannot replace it, and context switches clear the display',async()=>{
+    let release:any;
+    const gate=new Promise(resolve=>release=resolve);
+    const tab=await createTab('ws','context-race',async payload=>payload.method==='thread/turns/list'?(await gate,rpcReply(payload,{data:[{id:'context-turn',status:'completed',items:[]}],nextCursor:null,contextUsage:{tokenUsage:usage(),updatedAt:'2099-01-01T00:00:00Z'}})):historyRpcResult(payload));
+    try{
+      const loading=tab.api.openThread('context-race');await flushUi();
+      tab.api.notify('thread/tokenUsage/updated',{threadId:'context-race',turnId:'context-turn',tokenUsage:usage(64000)});
+      release();await loading;await flushUi();
+      expect(tab.document.querySelector('#contextUsage button').textContent).toContain('64k / 128k · 50%');
+      tab.api.startNewTask();expect(tab.document.querySelector('#contextUsage button').textContent).toContain('— / —');
+    }finally{release();tab.dom.window.close()}
+  },30000);
+
+  test('reopening a conversation can refresh a cached report across store generations',async()=>{
+    const tab=await createTab('ws','cached-context',payload=>payload.method==='thread/turns/list'?rpcReply(payload,{data:[{id:'loaded-turn',status:'completed',items:[]}],contextUsage:{tokenUsage:usage(64000),updatedAt:'2099-01-01T00:00:00Z'}}):historyRpcResult(payload));
+    try{
+      tab.api.notify('thread/tokenUsage/updated',{threadId:'cached-context',turnId:'loaded-turn',tokenUsage:usage()});
+      expect(tab.document.querySelector('#contextUsage button').textContent).toContain('32k / 128k');
+      await tab.api.openThread('cached-context');await flushUi();
+      expect(tab.document.querySelector('#contextUsage button').textContent).toContain('64k / 128k');
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  test('editing invalidates old branch statistics until a fresh model report arrives',async()=>{
+    const threadId='edited-context',tab=await createTab('ws',threadId,payload=>{
+      if(payload.method==='thread/revert')return rpcReply(payload,{thread:{id:threadId,cwd:'/tmp/shared-project',canAcceptDirectInput:true},turnsBackwardsCursor:null});
+      if(payload.method==='turn/start')return rpcReply(payload,{turn:{id:'replacement-turn',status:'inProgress',items:[]}});
+      if(payload.method==='thread/turns/list')return rpcReply(payload,{data:[],contextUsage:{tokenUsage:usage(),updatedAt:'2000-01-01T00:00:00Z'}});
+      return historyRpcResult(payload);
+    });
+    try{
+      tab.api.state.active.canAcceptDirectInput=true;
+      tab.api.syncTurnSnapshot({id:'edited-turn',status:'completed',items:[{id:'edited-user',type:'userMessage',content:[{type:'text',text:'Original input'}]}]});
+      tab.api.notify('thread/tokenUsage/updated',{threadId,turnId:'edited-turn',tokenUsage:usage()});
+      tab.document.querySelector('.user-turn [aria-label="Edit"]').click();
+      tab.document.querySelector('.user-message-editor textarea').value='Replacement input';
+      tab.document.querySelector('.user-message-editor').dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));await flushUi();
+      expect(tab.document.querySelector('#contextUsage button').textContent).toContain('— / —');
+      tab.api.notify('thread/tokenUsage/updated',{threadId,turnId:'replacement-turn',tokenUsage:usage(16000)});
+      expect(tab.document.querySelector('#contextUsage button').textContent).toContain('16k / 128k');
+    }finally{tab.dom.window.close()}
+  },30000);
+});
+
 describe('assistant completion controls',()=>{
   for(const transport of ['ws','sse'])for(const phase of [undefined,'final_answer'])test(`${transport} keeps a completed ${phase||'phase-less'} message provisional until the turn completes`,async()=>{
     const threadId='provisional-thread',turnId='provisional-turn',tab=await createTab(transport,threadId,undefined,{profile:'bifrost'});

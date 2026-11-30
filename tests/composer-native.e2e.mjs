@@ -34,18 +34,21 @@ const home=await page.evaluate(()=>{
   };
 });
 const contextUsage=await page.evaluate(()=>{
-  const api=globalThis.__codexWebuiDebug,initiallyHidden=document.querySelector('#contextUsage').hidden;
+  const api=globalThis.__codexWebuiDebug,initiallyVisible=!document.querySelector('#contextUsage').hidden;
   api.state.active={id:'context-thread',cwd:api.state.config.defaultCwd};
   api.notify('thread/tokenUsage/updated',{threadId:'context-thread',tokenUsage:{modelContextWindow:200000,last:{totalTokens:80000}}});
-  const indicator=document.querySelector('#contextUsage'),progress=indicator.querySelector('.context-usage-progress'),dictation=document.querySelector('[data-composer-control="dictation"]');
+  const indicator=document.querySelector('#contextUsage'),trigger=indicator.querySelector('button');
+  trigger.click();
+  const details=indicator.querySelector('[role="dialog"]');
   return {
-    initiallyHidden,
-    hidden:indicator.hidden,
-    ariaLabel:indicator.getAttribute('aria-label'),
-    tooltip:indicator.dataset.tooltip,
-    dashOffset:getComputedStyle(progress).strokeDashoffset,
-    inComposerRight:indicator.parentElement?.classList.contains('composer-right'),
-    beforeDictation:Boolean(indicator.compareDocumentPosition(dictation)&Node.DOCUMENT_POSITION_FOLLOWING),
+    initiallyVisible,
+    summary:trigger.textContent,
+    ariaLabel:trigger.getAttribute('aria-label'),
+    detailsVisible:!details.hidden,
+    hasExactCount:details.textContent.includes('80,000'),
+    percent:details.querySelector('[role="meter"]').getAttribute('aria-valuenow'),
+    inComposer:Boolean(indicator.closest('#composer')),
+    beforeFooter:Boolean(indicator.compareDocumentPosition(document.querySelector('.composer-footer'))&Node.DOCUMENT_POSITION_FOLLOWING),
   };
 });
 
@@ -122,13 +125,14 @@ if(errors.length
   ||home.contextTrayHidden!==true
   ||JSON.stringify(home.controls)!==JSON.stringify(expected)
   ||!home.nativeTrigger
-  ||!contextUsage.initiallyHidden
-  ||contextUsage.hidden
-  ||contextUsage.ariaLabel!=='Context usage: 40%'
-  ||contextUsage.tooltip!=='Context window:\n40% used (60% left)\n80k / 200k tokens used'
-  ||Math.abs(parseFloat(contextUsage.dashOffset)-60)>.1
-  ||!contextUsage.inComposerRight
-  ||!contextUsage.beforeDictation
+  ||!contextUsage.initiallyVisible
+  ||!contextUsage.summary.includes('80k / 200k · 40%')
+  ||contextUsage.ariaLabel!=='Context usage: 80k / 200k · 40%'
+  ||!contextUsage.detailsVisible
+  ||!contextUsage.hasExactCount
+  ||contextUsage.percent!=='40'
+  ||!contextUsage.inComposer
+  ||!contextUsage.beforeFooter
   ||/^GPT-/i.test(home.triggerText||'')
   ||modelFilter.hasO3
   ||modelFilter.models.some(model=>!/^gpt(?:[-_.\s]|$)/i.test(model))

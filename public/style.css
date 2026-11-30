@@ -4155,64 +4155,89 @@ body {
 .model-trigger .chevron {
   margin-left: 0;
 }
-.context-usage {
+.context-observation {
   position: relative;
-  width: 18px;
-  height: 28px;
-  display: inline-flex;
-  flex: 0 0 18px;
-  align-items: center;
-  justify-content: center;
-  color: var(--app-text-tertiary);
-  outline: none;
+  margin: 2px 0 4px;
 }
-.context-usage[hidden] {
+.context-usage-trigger {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 24px;
+  padding: 2px 4px;
+  border-radius: 5px;
+  font-size: 11px;
+  color: var(--app-text-tertiary);
+  text-align: left;
+}
+.context-usage-trigger:hover,.context-usage-trigger:focus-visible {
+  background: var(--app-hover);
+  color: var(--app-text);
+}
+.context-usage-value {
+  font-variant-numeric: tabular-nums;
+  color: var(--app-text-secondary);
+}
+.context-usage-pending {
+  font-size: 10px;
+}
+.context-usage-panel {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 80;
+  width: min(340px,calc(100vw - 48px));
+  max-height: min(440px,70vh);
+  overflow-y: auto;
+  padding: 14px;
+  border: 1px solid var(--app-border-default);
+  border-radius: 10px;
+  box-shadow: var(--app-elevation-shadow);
+  background: var(--app-panel);
+  color: var(--app-text-secondary);
+  font-size: 12px;
+}
+.context-usage-panel[hidden],.context-usage-pending[hidden],.context-usage-bar[hidden] {
   display: none;
 }
-.context-usage svg {
-  width: 12px;
-  height: 12px;
-  overflow: visible;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
+.context-usage-panel>strong {
+  display: block;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--app-text);
 }
-.context-usage-track {
-  opacity: .16;
+.context-usage-bar {
+  height: 4px;
+  margin-bottom: 12px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--app-hover);
 }
-.context-usage-progress {
-  stroke-linecap: round;
-  stroke-dasharray: 100;
-  stroke-dashoffset: calc(100 - var(--context-percent,0));
-  transform: rotate(-90deg);
-  transform-origin: 50% 50%;
-  transition: stroke-dashoffset 120ms ease-out;
+.context-usage-bar>span {
+  display: block;
+  height: 100%;
+  background: var(--app-text-secondary);
 }
-.context-usage::after {
-  content: attr(data-tooltip);
-  position: absolute;
-  z-index: 80;
-  left: 50%;
-  bottom: 34px;
-  width: 152px;
-  padding: 7px 9px;
-  border: 1px solid var(--app-border-default);
-  border-radius: 8px;
-  background: var(--app-panel);
-  box-shadow: var(--app-elevation-shadow);
-  color: var(--app-text-secondary);
+.context-usage-panel dl {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  gap: 7px 12px;
+  margin: 0;
+}
+.context-usage-panel dt {
+  overflow-wrap: anywhere;
+}
+.context-usage-panel dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--app-text);
+}
+.context-usage-note {
+  margin: 12px 0 0;
   font-size: 11px;
-  line-height: 16px;
-  text-align: center;
-  white-space: pre-line;
-  opacity: 0;
-  pointer-events: none;
-  transform: translate(-50%,4px);
-  transition: opacity 100ms,transform 100ms;
-}
-.context-usage:hover::after,.context-usage:focus-visible::after {
-  opacity: 1;
-  transform: translate(-50%,0);
+  line-height: 1.5;
+  color: var(--app-text-tertiary);
 }
 .model-menu {
   left: auto;
@@ -4610,11 +4635,6 @@ body {
   .composer-left {
     min-width: 0;
     flex: 1;
-  }
-}
-@media(max-width:360px) {
-  .context-usage {
-    display: none;
   }
 }
 /* Composer permission surface and native side-panel utilities. */

@@ -94,3 +94,13 @@ test('duplicate start notifications cannot invent another thinking phase after o
   controller.notify('turn/started', { threadId: 'thread', turn: { ...running, items: [] } });
   expect(store.turn(running.id, true)).toEqual(before);
 });
+
+test('context recovery shares an existing response and cannot prevent history loading if its presenter fails', async () => {
+  const store = createConversationStore({ threadId: 'thread' }), network = controlledRpc(), observed: any[] = [];
+  const controller = createConversationController({ store, rpc: network.rpc, onContextUsage(report, fence) { observed.push({ report, fence }); throw new Error('Optional view failed') } });
+  const reading = controller.history({ threadId: 'thread' });
+  network.calls[0].resolve({ data: [running], contextUsage: { tokenUsage: { last: { totalTokens: 1234 } } } });
+  await reading;
+  expect(network.calls).toHaveLength(1); expect(observed).toHaveLength(1); expect(store.turn(running.id)).not.toBeNull();
+  expect(observed[0].fence.context.threadId).toBe('thread');
+});

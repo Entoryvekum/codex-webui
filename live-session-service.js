@@ -107,6 +107,7 @@ function newState() {
     patchSequence: 0,
     lastEventAt: null,
     terminalTurns: new Map(),
+    contextUsage: { tokenUsage: null, updatedAt: null, awaitingUsageAfterCompaction: false },
   };
 }
 
@@ -138,6 +139,17 @@ export function applyRolloutEvent(state, event) {
   if (!event || typeof event !== "object") return state;
   if (typeof event.timestamp === "string") state.lastEventAt = event.timestamp;
   const payload = event.payload || {};
+  if (event.type === "compacted" || event.type === "event_msg" && payload.type === "item_completed" && payload.item?.type === "ContextCompaction") {
+    state.contextUsage.awaitingUsageAfterCompaction = true;
+  }
+  if (event.type === "event_msg" && payload.type === "token_count" && Number.isFinite(payload.info?.last_token_usage?.total_tokens) && payload.info.last_token_usage.total_tokens >= 0) {
+    const info = payload.info;
+    state.contextUsage = {
+      tokenUsage: { last: camelCaseValue(info.last_token_usage), total: camelCaseValue(info.total_token_usage || {}), modelContextWindow: info.model_context_window ?? null },
+      updatedAt: event.timestamp || null,
+      awaitingUsageAfterCompaction: false,
+    };
+  }
   if (event.type === "event_msg" && payload.type === "task_started") {
     state.active = true;
     state.itemIndex.clear();
@@ -286,6 +298,7 @@ export class LiveSessionStore {
         lastEventAt: entry.state.lastEventAt,
         turn: entry.state.active && entry.state.turn ? structuredClone(entry.state.turn) : null,
         terminalTurns: [...entry.state.terminalTurns.values()].map(turn => structuredClone(turn)),
+        contextUsage: structuredClone(entry.state.contextUsage),
       };
     } finally { closeSync(fd); }
   }

@@ -228,7 +228,7 @@ export class CodexRuntime {
         }
         if (["thread/list", "thread/read", "thread/start", "thread/resume", "thread/fork", "thread/revert"].includes(method)) this.assertResultProvider(result);
         this.recordThreadPathsFromRpc(result);
-        if (["thread/read", "thread/resume", "thread/turns/list"].includes(method)) this.restoreTurnCompletions(params, result);
+        if (["thread/read", "thread/resume", "thread/turns/list"].includes(method)) this.restoreRolloutMetadata(params, result);
         this.recordReviewDiffsFromRpc(message.method, params, result);
         return { type: "rpc/result", id, result: method === "model/list" ? {...result, fastModeEnabled: this.fastModeEnabled} : result };
       } catch (error) {
@@ -359,8 +359,8 @@ export class CodexRuntime {
     if (!path) return { active: false, turn: null, lastEventAt: null };
     const safePath = this.safeThreadPath(path);
     if (!safePath) throw new Error("Thread rollout is outside the Codex sessions directory");
-    const { active, turn, lastEventAt } = this.liveSessions.read(safePath);
-    return { active, turn, lastEventAt };
+    const { active, turn, lastEventAt, contextUsage } = this.liveSessions.read(safePath);
+    return { active, turn, lastEventAt, contextUsage };
   }
 
   private safeThreadPath(path: string) {
@@ -368,14 +368,16 @@ export class CodexRuntime {
     return child && !child.startsWith("..") ? resolveSafeRegularFile(this.codexSessionsRoot, child) : null;
   }
 
-  private restoreTurnCompletions(params: any, result: any) {
+  private restoreRolloutMetadata(params: any, result: any) {
     const threadId = result?.thread?.id || params?.threadId;
     const turns = result?.thread?.turns || result?.data || [];
     const path = typeof threadId === "string" ? this.threadPaths.get(threadId) : null;
     if (!path || !Array.isArray(turns) || !turns.length) return;
     const safePath = this.safeThreadPath(path);
     if (!safePath) return;
-    const completions = new Map(this.liveSessions.read(safePath).terminalTurns.map((turn: any) => [turn.id, turn]));
+    const live = this.liveSessions.read(safePath);
+    result.contextUsage = live.contextUsage;
+    const completions = new Map(live.terminalTurns.map((turn: any) => [turn.id, turn]));
     for (const turn of turns) {
       const completion = completions.get(turn?.id);
       if (completion) Object.assign(turn, completion);

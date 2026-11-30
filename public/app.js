@@ -21,6 +21,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { createTerminalConnection } from './terminal-connection.js';
 import { createFilesPanel } from './files-panel.js';
+import { createContextUsageView } from './context-usage.js';
 globalThis.__renderAssistantMarkdown = renderAssistantMarkdown;
 const $ = (s) => document.querySelector(s);
 const i18n=globalThis.__codexWebuiI18n||createI18n();
@@ -48,6 +49,7 @@ const conversationController=createConversationController({
   trace:(event,reason)=>conversationDiagnostics.record(event,conversationStore.state,reason),
   canPoll:()=>Boolean(state.active)&&(!state.history||state.history.initialized),
   pollDelay:delay=>document.visibilityState==='hidden'?Math.max(delay,6000):delay,
+  onContextUsage:receiveContextUsage,
   onPoll:turn=>{renderPendingServerRequests();if(turn&&turn.status!=='inProgress')void startNextQueuedSubmission()},
 });
 let folderBrowse={path:'~',parent:null,selected:null};
@@ -60,6 +62,8 @@ let pendingFullAccessAction='select';
 let settingsMobileLayout=matchMedia('(max-width:480px)').matches;
 const createTerminalState=(hostId,panelId)=>({hostId,panelId,term:null,fit:null,ws:null,connection:null,resizeObserver:null,reconnectTimer:null});
 const terminalStates={bottom:createTerminalState('terminalHost','bottomPanel'),side:createTerminalState('sideTerminalHost','sidePanel')};
+const contextUsageView=createContextUsageView({root:$('#contextUsage'),translate:t});
+const contextUsageMetadata=new Map();
 const filesPanel=createFilesPanel({root:$('#filesPanel'),getCwd:currentComposerCwd,fetch:(...args)=>fetch(...args),translate:t,icon:codexIcon});
 function syncFilesPanel(){if(!$('#filesPanel').hidden)void filesPanel.sync()}
 const browserState={history:[],index:-1,loadTimer:null,loadRequest:0};
@@ -264,8 +268,25 @@ function updateEfforts(preferred){
   for(const value of values.length?values:['medium']){const option=document.createElement('option');option.value=value;option.textContent=value;option.selected=value===selected;effort.append(option)}
   $('#effortLabel').textContent=reasoningLabel(effort.value);
 }
-function contextUsageValue(tokenUsage){const contextWindow=Number(tokenUsage?.modelContextWindow),totalTokens=Number(tokenUsage?.last?.totalTokens);if(!Number.isFinite(contextWindow)||contextWindow<=0||!Number.isFinite(totalTokens)||totalTokens<0)return null;const usedTokens=Math.min(totalTokens,contextWindow),percent=usedTokens/contextWindow*100;return Number.isFinite(percent)?{percent,usedTokens,contextWindow,remainingTokens:Math.max(contextWindow-usedTokens,0)}:null}
-function renderContextUsage(){const indicator=$('#contextUsage'),usage=state.active?.id?contextUsageValue(state.tokenUsage.get(state.active.id)):null;if(!indicator)return;if(!usage){indicator.hidden=true;indicator.removeAttribute('data-tooltip');return}const percent=Math.max(0,Math.min(usage.percent,100)),rounded=Math.round(percent),remaining=Math.max(0,100-rounded),usedThousands=Math.round(usage.usedTokens/1000),windowThousands=Math.round(usage.contextWindow/1000),status=rounded>=50?`${rounded}% full`:`${rounded}% used (${remaining}% left)`;indicator.hidden=false;indicator.style.setProperty('--context-percent',String(percent));indicator.setAttribute('aria-label',`Context usage: ${rounded}%`);indicator.dataset.tooltip=`Context window:\n${status}\n${usedThousands}k / ${windowThousands}k tokens used`}
+function renderContextUsage(){
+  const threadId=state.active?.id;
+  contextUsageView.render({...contextUsageMetadata.get(threadId),tokenUsage:state.tokenUsage.get(threadId)});
+}
+function recordContextUsage(threadId,tokenUsage,report={}){
+  if(!threadId||!tokenUsage)return;
+  state.tokenUsage.set(threadId,tokenUsage);
+  contextUsageMetadata.set(threadId,{updatedAt:Object.hasOwn(report,'updatedAt')?report.updatedAt:new Date().toISOString(),awaitingUsageAfterCompaction:Boolean(report.awaitingUsageAfterCompaction),receivedGeneration:conversationStore.state.context?.generation,receivedRevision:conversationStore.state.revision});
+  if(state.active?.id===threadId)renderContextUsage();
+}
+function receiveContextUsage(report,fence={}){
+  const threadId=state.active?.id;if(!threadId||!report?.tokenUsage)return;
+  if(!conversationStore.isCurrent(fence.context))return;
+  const known=contextUsageMetadata.get(threadId);
+  if(known?.invalidBefore&&(!report.updatedAt||Date.parse(report.updatedAt)<known.invalidBefore))return;
+  if(fence.since!==undefined&&known?.receivedGeneration===fence.context?.generation&&known?.receivedRevision>fence.since)return;
+  if(known?.updatedAt&&report.updatedAt&&Date.parse(report.updatedAt)<Date.parse(known.updatedAt))return;
+  recordContextUsage(threadId,report.tokenUsage,report);
+}
 function menuTitle(text,back=false){return `<div class="model-menu-title-row">${back?`<button type="button" class="model-menu-back" id="modelMenuBack" aria-label="Back">${codexIcon('chevronLeft')}</button>`:''}<div class="model-menu-title">${escapeHtml(text)}</div></div>`}
 function renderModelMenuMain(){const menu=$('#modelMenu'),model=selectedModel(),effort=$('#effortSelect');menu.innerHTML=`<div class="model-menu-view model-menu-view-main">${menuTitle('Reasoning')}<div class="model-menu-list" data-model-menu-efforts></div>${modelSpeed().available?`<div class="model-menu-separator"></div>${menuTitle('Speed')}<div class="model-menu-list" data-model-menu-speed></div>`:''}<div class="model-menu-separator"></div><button type="button" class="model-submenu-button" id="modelSubmenuButton"><span>Model</span><span class="model-submenu-value">${escapeHtml(modelDisplay(model))}</span>${codexIcon('chevronRight')}</button></div>`;const list=menu.querySelector('[data-model-menu-efforts]');for(const option of effort.options){const button=document.createElement('button');button.type='button';button.className='model-effort-row';button.dataset.value=option.value;button.setAttribute('aria-checked',String(option.selected));button.innerHTML=`<span>${escapeHtml(reasoningLabel(option.value))}</span><span class="model-check">${option.selected?codexIcon('check'):''}</span>`;button.onclick=()=>chooseEffort(option.value);list.append(button)}menu.querySelector('#modelSubmenuButton').onclick=renderModelSubmenu;renderSpeedOptions()}
 function renderModelSubmenu(){const menu=$('#modelMenu');menu.innerHTML=`<div class="model-menu-view model-menu-view-models">${menuTitle('Model',true)}<div class="model-menu-list model-list"></div></div>`;menu.querySelector('#modelMenuBack').onclick=renderModelMenuMain;const list=menu.querySelector('.model-list');for(const model of state.models){const button=document.createElement('button');button.type='button';button.className='model-option';button.role='menuitemradio';button.dataset.model=model.model;button.setAttribute('aria-checked',String(model.model===state.selectedModel));button.innerHTML=`<span class="model-option-copy"><strong>${escapeHtml(modelDisplay(model))}</strong>${model.description?`<small>${escapeHtml(model.description)}</small>`:''}</span><span class="model-check">${model.model===state.selectedModel?codexIcon('check'):''}</span>`;button.onclick=()=>chooseModel(model.model);list.append(button)}}
@@ -408,7 +429,7 @@ async function submitThreadRename(event,threadId){
   finally{if(renamingThreadId===threadId){renamingThreadSaving=false;renderThreads()}else renamingThreadSaving=false}
 }
 function openThreadDeleteDialog(thread){const returnFocus=threadActionAnchor;closeThreadActionMenu();pendingDeleteThread={id:thread.id,title:titleOf(thread),returnFocus};$('#threadDeleteDescription').textContent=t('This will permanently delete “{title}”.',{title:pendingDeleteThread.title});const dialog=$('#threadDeleteDialog');if(!dialog.open)dialog.showModal();$('#confirmThreadDelete').focus()}
-function removeThreadFromState(threadId){state.threads=state.threads.filter(thread=>thread.id!==threadId);state.tokenUsage.delete(threadId);if(profileStorage.getItem(ACTIVE_THREAD_STORAGE_KEY)===threadId)rememberActiveThread(null);if(state.active?.id===threadId)startNewTask();else renderThreads()}
+function removeThreadFromState(threadId){state.threads=state.threads.filter(thread=>thread.id!==threadId);state.tokenUsage.delete(threadId);contextUsageMetadata.delete(threadId);if(profileStorage.getItem(ACTIVE_THREAD_STORAGE_KEY)===threadId)rememberActiveThread(null);if(state.active?.id===threadId)startNewTask();else renderThreads()}
 async function confirmThreadDelete(){
   const target=pendingDeleteThread;if(!target)return;const button=$('#confirmThreadDelete');button.disabled=true;button.setAttribute('aria-busy','true');
   try{await rpc('thread/delete',{threadId:target.id});removeThreadFromState(target.id);if($('#threadDeleteDialog').open)$('#threadDeleteDialog').close();pendingDeleteThread=null;toast(t('Chat deleted'))}
@@ -448,6 +469,7 @@ function createConversationHistory(threadId,initialCursor=null){
 }
 function activateConversation(thread,history,retiredTurnIds=[]){
   resetActiveThreadSync();conversationStore.reset({threadId:thread.id,profile:codexProfile,retiredTurnIds});state.active={...thread,turns:[]};state.history=history;
+  if(retiredTurnIds.length){state.tokenUsage.delete(thread.id);contextUsageMetadata.set(thread.id,{invalidBefore:Date.now()})}
   rememberActiveThread(thread.id);syncActiveThreadRoute(thread.id);state.composerMentions=[];state.followConversationOutput=true;conversationLastScrollTop=0;
   clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();
   renderContextTray();renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML='';renderPendingServerRequests();
@@ -552,7 +574,7 @@ async function openThread(id,fallbackSummary=null){
     if(deferred){
       const page=await rpc('thread/turns/list',conversationPageParams(id));
       if(!conversationRequestGate.isCurrent(requestId))return false;
-      activateConversation({...summary,...result.thread},history);applyConversationPage(history,page,true);renderConversationHistoryControl();renderPendingServerRequests();
+      activateConversation({...summary,...result.thread},history);applyConversationPage(history,page,true);receiveContextUsage(page.contextUsage);renderConversationHistoryControl();renderPendingServerRequests();
       if(!$('#conversation').children.length)showEmpty();scrollOpenedThreadToBottom();scheduleActiveThreadSync(0);void syncThreadQueue(id);return true;
     }
     state.active={...state.active,...result.thread,turns:state.active.turns};renderHeader();
@@ -589,13 +611,14 @@ async function applyActiveReviewPatch(){const review=state.activeReview;if(!revi
 function isActiveThreadEvent(p){return Boolean(state.active?.id)&&(!p.threadId||p.threadId===state.active.id)}
 function onNotification(method,p){
   if((method.startsWith('item/')||method.startsWith('turn/')||(method==='error'&&(p.threadId||p.turnId)))&&!isActiveThreadEvent(p))return;
-  if(method==='thread/tokenUsage/updated'&&p.threadId&&p.tokenUsage)state.tokenUsage.set(p.threadId,p.tokenUsage);
+  if(method==='thread/tokenUsage/updated'&&p.threadId&&p.threadId!==state.active?.id&&p.tokenUsage)recordContextUsage(p.threadId,p.tokenUsage);
   ensureConversationContext();
   if(state.active&&conversationController.notify(method,p)){
     renderPendingServerRequests();
     if(method==='turn/started')scheduleActiveThreadSync(0);
     if(method==='turn/completed'){persistReasoningGroups(state.active.id,p.turn?.id);void startNextQueuedSubmission();scheduleActiveThreadSync(0);refreshThreadsSoon()}
-    if(method==='thread/tokenUsage/updated'){if(p.tokenUsage)state.tokenUsage.set(state.active.id,p.tokenUsage);persistReasoningGroups(state.active.id,p.turnId);renderContextUsage()}
+    if(method==='item/completed'&&p.item?.type==='contextCompaction'){const metadata=contextUsageMetadata.get(state.active.id)||{};contextUsageMetadata.set(state.active.id,{...metadata,awaitingUsageAfterCompaction:true,receivedGeneration:conversationStore.state.context?.generation,receivedRevision:conversationStore.state.revision});renderContextUsage()}
+    if(method==='thread/tokenUsage/updated'){if(p.tokenUsage)recordContextUsage(state.active.id,p.tokenUsage);persistReasoningGroups(state.active.id,p.turnId)}
     if(method==='error'){toast(p.error?.message||p.message||'Codex error');scheduleActiveThreadSync(0)}
     return;
   }

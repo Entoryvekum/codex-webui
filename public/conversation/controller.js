@@ -1,6 +1,6 @@
 import { historyEvent, notificationEvent, snapshotEvent, TERMINAL } from './events.js';
 
-export function createConversationController({ store, rpc, clock = globalThis, onError = () => {}, onPoll = () => {}, canPoll = () => true, pollDelay = delay => delay, trace = () => {} }) {
+export function createConversationController({ store, rpc, clock = globalThis, onError = () => {}, onPoll = () => {}, onContextUsage = () => {}, canPoll = () => true, pollDelay = delay => delay, trace = () => {} }) {
   let pollTimer = null, pollInFlight = null;
   let lastReconciliation = '';
   const stale = () => Object.assign(new Error('Conversation changed'), { staleConversation: true, silentTransportSwitch: true });
@@ -11,6 +11,10 @@ export function createConversationController({ store, rpc, clock = globalThis, o
     try {
       const result = await rpc(method, params);
       if (!store.isCurrent(fence.context)) { trace({ ...event, stage: 'ignored' }, 'stale-context'); throw stale() }
+      if (result?.contextUsage) {
+        try { onContextUsage(result.contextUsage, fence) }
+        catch { trace({ ...event, stage: 'ignored' }, 'context-usage') }
+      }
       trace({ ...event, stage: 'completed' }); return { result, fence };
     } catch (error) { if (!error.staleConversation) trace({ ...event, stage: 'failed' }, 'request-failed'); throw error }
   }

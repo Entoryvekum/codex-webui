@@ -10,6 +10,7 @@ import { createTerminalSession, normalizeTerminalResize, resolveTerminalCwd } fr
 import { readWorkspaceContext } from "./workspace-context.js";
 import { searchWorkspaceFiles } from "./file-search.js";
 import { resolveLocalFile } from "./file-service.js";
+import { listWorkspaceDirectory, readWorkspaceFile } from "./workspace-files.js";
 import { resolveLocalImage } from "./image-service.js";
 import { CodexRuntime } from "./codex-runtime.js";
 import { prepareCodexProfileHome } from "./codex-profile-home.js";
@@ -348,6 +349,25 @@ const server = createServer(async (req, res) => {
     } catch (error) {
       res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
       res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+    }
+    return;
+  }
+  if (url.pathname === "/api/files/list" || url.pathname === "/api/files/read") {
+    if (req.method !== "GET") {
+      res.writeHead(405, { "content-type": "application/json; charset=utf-8", allow: "GET", "cache-control": "no-store" });
+      res.end(JSON.stringify({ error: "Method not allowed" }));
+      return;
+    }
+    try {
+      const cwd = url.searchParams.get("cwd") || defaultCwd, path = url.searchParams.get("path") || "";
+      const result = url.pathname.endsWith("/list")
+        ? await listWorkspaceDirectory(cwd, path, { allowedRoots: fileRoots })
+        : await readWorkspaceFile(cwd, path, { allowedRoots: fileRoots });
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+      res.end(JSON.stringify(result));
+    } catch {
+      res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+      res.end(JSON.stringify({ error: "Project files unavailable" }));
     }
     return;
   }

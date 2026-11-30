@@ -16,7 +16,7 @@ if(!build.success)throw new Error(`UI test build failed: ${build.logs.join('\n')
 const source=await build.outputs[0].text();
 const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
 
-async function createTab(transport:string,threadId:string,handleRpc?:(payload:any)=>any,tabOptions:{storage?:Record<string,string>;profile?:string;thread?:string;restoreThread?:boolean;account?:()=>Promise<Response>;approvalModelRouting?:boolean;resizeObserver?:any}={}){
+async function createTab(transport:string,threadId:string,handleRpc?:(payload:any)=>any,tabOptions:{storage?:Record<string,string>;profile?:string;thread?:string;restoreThread?:boolean;account?:()=>Promise<Response>;approvalModelRouting?:boolean;resizeObserver?:any;files?:(url:URL)=>Response|Promise<Response>}={}){
   const url=new URL('http://codex-webui.test/');if(tabOptions.profile)url.searchParams.set('profile',tabOptions.profile);
   if(tabOptions.thread)url.searchParams.set('thread',tabOptions.thread);
   const dom=new JSDOM(html,{url:url.href,runScripts:'outside-only'});
@@ -50,6 +50,7 @@ async function createTab(transport:string,threadId:string,handleRpc?:(payload:an
     if(url.pathname==='/api/codex/respond'){const payload=JSON.parse(options.body);return Response.json(await rpcResult({...payload,type:payload.error?'codex/error':'codex/response'}))}
     if(url.pathname==='/api/config')return Response.json({home:'/tmp',defaultCwd:'/tmp/shared-project',approvalModelRouting:tabOptions.approvalModelRouting??true,speedControl:true});
     if(url.pathname==='/api/account'&&tabOptions.account)return tabOptions.account();
+    if(url.pathname.startsWith('/api/files/')&&tabOptions.files)return tabOptions.files(url);
     return Response.json({});
   };
   window.localStorage.setItem('codex-webui-locale','en');
@@ -589,6 +590,24 @@ describe('interrupted inputs missing from native history',()=>{
       expect(tab.document.querySelector('[aria-label="Restore to input"]')).toBeNull();expect(tab.document.querySelector('.user-message-recovery')).toBeNull();
       expect(tab.document.querySelector('.user-turn [aria-label="Edit"]').disabled).toBe(false);
       expect(Object.keys(tab.dom.window.localStorage).some(key=>key.startsWith('codex-webui-unconfirmed-input:'))).toBe(false);
+    }finally{tab.dom.window.close()}
+  },30000);
+});
+
+describe('project files panel',()=>{
+  for(const transport of ['ws','sse'])test(`${transport} opens files from the active project and follows conversation switches without changing the project`,async()=>{
+    const reads:URL[]=[];
+    const tab=await createTab(transport,'files-thread',undefined,{files:url=>{reads.push(url);return Response.json({entries:[{name:'README.md',path:'README.md',kind:'file'}]})}});
+    try{
+      const id=tab.api.state.active.id,cwd=tab.api.state.active.cwd;
+      tab.document.querySelector('[data-side-panel-action="files"]').click();await flushUi();
+      expect(tab.document.querySelector('#filesPanel').hidden).toBe(false);expect(tab.document.querySelector('#utilityPanelContent').hidden).toBe(true);
+      expect(tab.document.querySelector('#filesPanel').textContent).toContain('README.md');expect(reads[0].searchParams.get('cwd')).toBe(cwd);
+      expect(tab.api.state.active.id).toBe(id);expect(tab.document.querySelector('#folderDialog').open).toBe(false);
+      tab.api.state.active={id:'other-files-thread',cwd:'/tmp/other-project',turns:[]};tab.api.renderHeader();await flushUi();
+      expect(reads.at(-1).searchParams.get('cwd')).toBe('/tmp/other-project');expect(tab.document.querySelector('.files-location').textContent).toContain('/tmp/other-project');
+      const count=reads.length;tab.document.querySelector('#utilityTab').click();await flushUi();expect(reads).toHaveLength(count);
+      expect(tab.calls.some(call=>['thread/start','thread/resume','turn/start','turn/interrupt'].includes(call.method))).toBe(false);
     }finally{tab.dom.window.close()}
   },30000);
 });

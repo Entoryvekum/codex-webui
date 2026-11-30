@@ -38,7 +38,7 @@ Codex WebUI 直接连接 `codex app-server --stdio`，通过响应式浏览器�
 - Codex Desktop 风格的 46px 顶栏，分别提供 Bottom Panel、Summary 和 Task Side Panel 控制；Bottom Panel 打开官方式 New tab 启动页
 - 基于 xterm.js 的真实 Bottom Panel PTY 终端，支持 256 色 ANSI、窗口尺寸同步，以及 Vim/控制键交互
 - 默认收起的 Summary 面板，对齐原生 Environment、Scheduled、Computer Use、Plan、Side tasks 和 Sources 区块；app-server 可提供的数据会真实展示，仅原生 store 可提供的区块使用明确的不可用或空状态，不会伪造内容
-- 默认收起的 Task Side Panel，复刻官方 New tab 启动页：Review 打开真实 Diff，Files 连接受限项目选择器；其中仅原生桥接支持的 Terminal、Browser 和 Side task 会明确提示当前不可用，不会伪造工具界面
+- Task Side Panel 提供 Diff 审查、项目文件与只读文本预览、PTY 终端、内嵌浏览器，以及 app-server 返回的侧任务
 - 使用统一 Codex 风格 token 的浅色/深色界面，以及灰色透明背景的单色 Codex Knot
 - 长会话窗口化，避免一次渲染数千条 Turn
 - 桌面与移动端响应式布局，手机端使用全屏 Summary 与 Task Side Panel 抽屉
@@ -165,7 +165,7 @@ Review 数据来自 `turn/diff/updated`。聚合 Unified Diff 会被解析为文
 
 Undo/Reapply 被严格限制在配置的仓库根目录中。
 
-界面按 Codex Desktop 结构拆分为独立的 Bottom Panel、Summary 和 Task Side Panel。Bottom Panel 提供受现有认证保护的真实本地 PTY 终端，app-server 桥接则提供 Review 流程和受限的本地项目选择；Task Side Panel 中仅原生 Desktop 支持的 Terminal、内嵌 Browser 和 Side task 入口仍保留结构一致性，但会明确提示不可用，不会伪造对应功能。
+界面按 Codex Desktop 结构拆分为独立的 Bottom Panel、Summary 和 Task Side Panel，右侧与底部各有独立的 PTY 终端。“文件”直接打开当前会话的项目目录，随项目切换，支持目录导航、刷新、1 MiB 以内的 UTF-8 文本只读预览与下载。访问受现有文件根目录及所选项目边界限制，不列出符号链接；浏览文件不会切换项目或发送对话消息。
 
 ## 架构
 

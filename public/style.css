@@ -4808,6 +4808,50 @@ body {
 .confirm-actions .thread-delete-confirm:hover {
   background: color-mix(in srgb,var(--app-danger) 88%,#000);
 }
+.files-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  background: var(--app-panel);
+}
+.files-panel[hidden] { display: none; }
+.files-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--app-border-default);
+}
+.files-location { flex: 1; min-width: 0; }
+.files-location strong,.files-location small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.files-location small { margin-top: 2px; color: var(--app-text-tertiary); font-size: 11px; }
+.files-body { flex: 1; min-height: 0; overflow: auto; }
+.files-list { padding: 6px; }
+.files-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 5px;
+  text-align: left;
+  font-size: 12px;
+}
+.files-entry:hover,.files-entry:focus-visible { background: var(--app-hover); }
+.files-entry .icon-slot { flex-shrink: 0; color: var(--app-text-secondary); }
+.files-entry span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files-state { padding: 24px 12px; color: var(--app-text-tertiary); font-size: 12px; text-align: center; }
+.files-retry { display: block; margin: 0 auto; font-size: 12px; text-decoration: underline; }
+.files-preview-tools { display: flex; justify-content: space-between; padding: 8px 12px; font-size: 11px; color: var(--app-text-tertiary); }
+.files-preview-tools a { text-decoration: underline; }
+.files-preview { margin: 0; padding: 8px 12px; font: 12px/1.6 var(--mono); tab-size: 4; white-space: pre; }
 .side-panel-terminal,.side-task-panel {
   min-height: 0;
   flex: 1;

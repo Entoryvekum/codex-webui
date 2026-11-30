@@ -267,8 +267,7 @@ async function loadAccountUsage(){
   try{const usage=await rpc('account/rateLimits/read');if(!accountUsageRequestGate.isCurrent(requestId))return;state.accountUsage=usage;renderAccountUsage()}
   catch(error){if(!accountUsageRequestGate.isCurrent(requestId)||error?.silentTransportSwitch)return;state.accountUsage={};renderAccountUsage()}
 }
-const reasoningLabels={none:'None',minimal:'Minimal',low:'Low',medium:'Medium',high:'High',xhigh:'Extra High',max:'Max',ultra:'Ultra'};
-function reasoningLabel(value){return reasoningLabels[value]||String(value||'Medium')}
+function reasoningLabel(value){return String(value||'medium')}
 function modelDisplay(model,stripPrefix=false){const value=String(model?.displayName||model?.model||state.selectedModel||'Select model').trim();if(!stripPrefix)return value;return value.replace(/^GPT-/i,'').trim()||value}
 function selectedModel(){return state.models.find(x=>x.model===state.selectedModel)}
 function renderModels(){

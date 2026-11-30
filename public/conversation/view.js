@@ -1,4 +1,5 @@
 import { agentMessageText, renderAssistantMarkdown, renderItemImages } from '../rendering.js';
+import { TERMINAL } from './events.js';
 
 const activityTypes = new Set(['commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'collabAgentToolCall', 'subAgentActivity', 'webSearch', 'reasoning', 'plan', 'imageView']);
 const textFromInput = content => (content || []).filter(part => part.type === 'text').map(part => part.text).join('\n');
@@ -60,7 +61,7 @@ export function createConversationView({ root, caches, cwd, userActions, assista
         return node && section.contains(node) && (item.type !== 'userMessage' || node.querySelector('.user-message')?.textContent === textFromInput(item.content));
       })) continue;
       turnFingerprints.set(model.key, turnFingerprint);
-      const inputs = [], stream = [], finals = [], groupRows = new Map();
+      const inputs = [], stream = [], finals = [], groupRows = new Map(), turnFinished = TERMINAL.has(turn.status);
       let hasOutput = false, activity = null;
       for (let index = 0; index < turn.items.length; index++) {
         const item = turn.items[index], key = item._key; used.add(key);
@@ -73,14 +74,17 @@ export function createConversationView({ root, caches, cwd, userActions, assista
           if (!node) { node = document.createElement('div'); node.innerHTML = '<div class="message-text"></div>'; nodes.set(key, node) }
           const commentary = item.phase === 'commentary' || index < turn.items.length - 1;
           node.className = commentary ? 'assistant-response assistant-commentary' : 'assistant-response';
-          node.toggleAttribute('data-local-conversation-commentary', commentary); node.toggleAttribute('data-local-conversation-final-assistant', !commentary);
+          node.toggleAttribute('data-local-conversation-commentary', commentary); node.toggleAttribute('data-local-conversation-final-assistant', !commentary && turnFinished);
           const body = node.querySelector('.message-text'), text = agentMessageText(item, body.dataset.raw || '');
           if (changed) {
             const directory = cwd(item), images = renderItemImages(item, { cwd: directory, className: 'message-image-grid structured-message-images', excludeText: text });
             const bodyFingerprint = JSON.stringify([text, directory, images]);
             if (renderedBodies.get(key) !== bodyFingerprint) { body.dataset.raw = text; body.innerHTML = renderAssistantMarkdown(text, { cwd: directory }) + images; renderedBodies.set(key, bodyFingerprint) }
           }
-          assistantActions(node, turn.id, commentary); caches.items.set(item.id, node); (commentary ? stream : finals).push(node);
+          // Providers may omit phase and complete a message before more tools
+          // arrive. Its current position is not evidence that the turn ended.
+          // Keep placement independent so confirmation preserves selected text.
+          assistantActions(node, turn.id, commentary, turnFinished); caches.items.set(item.id, node); (commentary ? stream : finals).push(node);
         } else if (activityTypes.has(item.type)) {
           hasOutput = true;
           const standalone = item.type === 'reasoning' || item.type === 'imageView';

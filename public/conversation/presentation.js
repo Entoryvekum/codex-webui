@@ -61,9 +61,9 @@ async function copyAssistantResponse(response,button){
   catch{toast(t('Could not copy this response'),4200)}
   finally{button.removeAttribute('aria-busy')}
 }
-function renderAssistantMessageActions(response,turnId,commentary){
+function renderAssistantMessageActions(response,turnId,commentary,turnFinished){
   response.dataset.turnId=turnId;let actions=response.querySelector('.message-actions');
-  if(commentary){actions?.remove();return}
+  if(commentary||!turnFinished){actions?.remove();return}
   if(!actions){
     actions=document.createElement('div');actions.className='message-actions assistant-message-actions';
     const fork=messageActionButton('Fork','gitBranch');fork.onclick=()=>forkConversationAt(turnId,fork);

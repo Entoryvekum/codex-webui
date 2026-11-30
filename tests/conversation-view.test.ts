@@ -73,6 +73,24 @@ test('completion and ID confirmation preserve the selected assistant text nodes'
   } finally { dom.window.close() }
 });
 
+test('a last assistant message is not final until the turn ends, without moving its body on completion', () => {
+  const actions: any[] = [];
+  const { dom, root, store, caches } = setup({ assistantActions(node, turnId, commentary, turnFinished) { actions.push({ turnId, commentary, turnFinished }) } });
+  try {
+    store.dispatch(snapshotEvent({ id: 'turn', status: 'inProgress', items: [{ id: 'response', type: 'agentMessage', status: 'completed', text: 'A phase-less message before more work.' }] }));
+    const response = caches.items.get('response'), parent = response.parentElement, body = response.querySelector('.message-text');
+    const range = dom.window.document.createRange(); range.selectNodeContents(body); dom.window.getSelection()!.addRange(range);
+    const selection = dom.window.getSelection()!.toString();
+    expect(root.querySelector('[data-local-conversation-final-assistant]')).toBeNull();
+    expect(actions.at(-1)).toMatchObject({ commentary: false, turnFinished: false });
+    store.dispatch(snapshotEvent({ id: 'turn', status: 'completed', items: [] }));
+    expect(root.querySelector('[data-local-conversation-final-assistant]')).toBe(response);
+    expect(actions.at(-1)).toMatchObject({ commentary: false, turnFinished: true });
+    expect(response.parentElement).toBe(parent); expect(response.querySelector('.message-text')).toBe(body);
+    expect(dom.window.getSelection()!.toString()).toBe(selection);
+  } finally { dom.window.close() }
+});
+
 test('seeded input schedules keep DOM ownership consistent after every transition', () => {
   for (let seed = 1; seed <= 32; seed++) {
     const { dom, root, store } = setup();

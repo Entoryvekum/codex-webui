@@ -612,6 +612,49 @@ describe('project files panel',()=>{
   },30000);
 });
 
+describe('assistant completion controls',()=>{
+  for(const transport of ['ws','sse'])for(const phase of [undefined,'final_answer'])test(`${transport} keeps a completed ${phase||'phase-less'} message provisional until the turn completes`,async()=>{
+    const threadId='provisional-thread',turnId='provisional-turn',tab=await createTab(transport,threadId,undefined,{profile:'bifrost'});
+    const notify=(method:string,params:any)=>tab.api.notify(method,{threadId,...params});
+    try{
+      notify('turn/started',{turn:{id:turnId,status:'inProgress',items:[]}});
+      const message={id:'before-tools',type:'agentMessage',text:'The command is still running.',...(phase?{phase}:{})};
+      notify('item/completed',{turnId,item:message});
+      const before=tab.document.querySelector('[data-item-id="before-tools"]')||tab.api.state.items.get('before-tools');
+      expect(tab.document.querySelector('.assistant-message-actions')).toBeNull();
+      expect(tab.document.querySelector('[data-local-conversation-final-assistant]')).toBeNull();
+      expect(tab.document.querySelector('[data-worked-for-divider]').hidden).toBe(true);
+      expect(tab.document.querySelector('#sendButton').dataset.submitMode).toBe('stop');
+      // A partial poll temporarily ends at the assistant text; it is still an
+      // active turn, including while a later tool event has not arrived yet.
+      tab.api.syncTurnSnapshot({id:turnId,status:'inProgress',items:[message]});
+      expect(tab.document.querySelector('.assistant-message-actions')).toBeNull();
+      notify('item/started',{turnId,item:{id:'command',type:'commandExecution',command:'offline fixture'}});
+      expect(tab.document.querySelector('.command-activity.active')).not.toBeNull();
+      notify('item/completed',{turnId,item:{id:'command',type:'commandExecution',command:'offline fixture',exitCode:0}});
+      notify('item/completed',{turnId,item:{id:'last-response',type:'agentMessage',text:'The actual final answer.'}});
+      expect(tab.document.querySelector('.assistant-message-actions')).toBeNull();
+      notify('turn/completed',{turn:{id:turnId,status:'completed',items:[]}});
+      expect(tab.document.querySelectorAll('.assistant-message-actions')).toHaveLength(1);
+      expect(tab.document.querySelector('[data-local-conversation-final-assistant] .message-text').textContent.trim()).toBe('The actual final answer.');
+      expect(tab.document.querySelector('[data-worked-for-divider]').hidden).toBe(false);
+      expect(tab.api.state.items.get('before-tools')).toBe(before);expect(tab.calls).toHaveLength(0);
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  for(const status of ['interrupted','failed'])test(`${status} partial output gets completion controls only after its terminal event`,async()=>{
+    const tab=await createTab('ws','terminal-controls');
+    try{
+      const items=[{id:'partial-answer',type:'agentMessage',text:'A partial answer before interruption.'}];
+      tab.api.syncTurnSnapshot({id:'partial-turn',status:'inProgress',items});
+      expect(tab.document.querySelector('.assistant-message-actions')).toBeNull();
+      tab.api.syncTurnSnapshot({id:'partial-turn',status,items:[]});
+      expect(tab.document.querySelectorAll('.assistant-message-actions')).toHaveLength(1);
+      expect(tab.document.querySelector('[aria-label="Copy"]')).not.toBeNull();
+    }finally{tab.dom.window.close()}
+  },30000);
+});
+
 describe('copy assistant responses',()=>{
   test('copies the selected response Markdown beside Fork while another turn is running',async()=>{
     const tab=await createTab('ws','copy-thread'),copied:string[]=[];

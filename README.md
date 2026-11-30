@@ -49,6 +49,7 @@ Codex WebUI connects directly to `codex app-server --stdio` and exposes the loca
 
 - [Bun](https://bun.sh/) 1.3 or newer
 - Node.js 20 or newer, used by the native PTY worker
+- Python 3, Make and a C++ compiler on Linux/WSL, to build `node-pty` (macOS: Xcode Command Line Tools)
 - [OpenAI Codex CLI](https://www.npmjs.com/package/@openai/codex), installed and authenticated
 - Git, for Review Undo/Reapply
 - macOS or Linux recommended; Windows has not been fully tested
@@ -78,6 +79,8 @@ http://127.0.0.1:8899
 ```
 
 The default bind address is localhost. Use the folder button in the composer or sidebar to select the project Codex should work in.
+
+The terminal requires `node-pty`'s native install scripts, which are allowed by the project's `trustedDependencies`. For an existing install that reports a missing `pty.node`, run `bun pm trust node-pty` after installing the build tools above. A failed or exited terminal stays stopped so its output can be read or copied; select the Terminal tab again to retry. Temporary network failures retry with backoff, up to five times.
 
 ### Codex profiles
 

@@ -48,6 +48,7 @@ Codex WebUI 直接连接 `codex app-server --stdio`，通过响应式浏览器�
 
 - [Bun](https://bun.sh/) 1.3 或更高版本
 - Node.js 20 或更高版本，用于原生 PTY worker
+- Linux/WSL 需要 Python 3、Make 和 C++ 编译器，用于构建 `node-pty`；macOS 需要 Xcode Command Line Tools
 - 已安装并完成登录的 [OpenAI Codex CLI](https://www.npmjs.com/package/@openai/codex)
 - Git，用于 Review 的 Undo/Reapply
 - 推荐 macOS 或 Linux；Windows 尚未完整测试
@@ -77,6 +78,8 @@ http://127.0.0.1:8899
 ```
 
 默认只监听 localhost。点击 Composer 或侧栏中的文件夹按钮，即可选择 Codex 的工作目录。
+
+终端依赖 `node-pty` 的原生安装脚本，项目已通过 `trustedDependencies` 允许执行。旧安装若提示缺少 `pty.node`，在具备上述编译工具后运行 `bun pm trust node-pty`。终端启动失败或进程退出后会停止重连，便于查看和复制输出；再次选择“终端”标签即可重试。临时网络故障会退避重试，最多五次。
 
 ### 局域网密码
 

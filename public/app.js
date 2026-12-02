@@ -438,19 +438,26 @@ function closeThreadActionMenu(){const menu=$('#threadActionMenu');if(threadActi
 function positionThreadActionMenu(anchor){const menu=$('#threadActionMenu'),anchorRect=anchor.getBoundingClientRect(),gap=4,padding=8;menu.hidden=false;const menuRect=menu.getBoundingClientRect(),left=Math.min(innerWidth-menuRect.width-padding,Math.max(padding,anchorRect.right-menuRect.width));let top=anchorRect.bottom+gap;if(top+menuRect.height>innerHeight-padding)top=Math.max(padding,anchorRect.top-menuRect.height-gap);menu.style.left=`${Math.round(left)}px`;menu.style.top=`${Math.round(top)}px`}
 function toggleThreadActionMenu(thread,anchor){if(threadActionTarget?.id===thread.id&&!$('#threadActionMenu').hidden){closeThreadActionMenu();return}closeThreadActionMenu();threadActionTarget=thread;threadActionAnchor=anchor;anchor.setAttribute('aria-expanded','true');positionThreadActionMenu(anchor);$('#renameThreadAction').focus()}
 function cancelThreadRename(){if(renamingThreadSaving)return;renamingThreadId=null;renamingThreadDraft='';renderThreads()}
+function syncThreadRenameForm(form){
+  form.setAttribute('aria-busy',String(renamingThreadSaving));
+  const input=form.querySelector('input');
+  if(input.readOnly!==renamingThreadSaving)input.readOnly=renamingThreadSaving;
+  form.querySelector('button[type="submit"]').disabled=renamingThreadSaving||!input.value.trim();
+  form.querySelector('.thread-rename-cancel').disabled=renamingThreadSaving;
+}
 function threadRenameForm(thread){
   const form=document.createElement('form');form.className='thread-rename-form';form.dataset.threadRename=thread.id;form.setAttribute('aria-busy',String(renamingThreadSaving));form.innerHTML=`<input class="thread-rename-input" aria-label="${escapeHtml(t('Rename chat'))}" maxlength="110"><button type="submit" title="${escapeHtml(t('Save'))}" aria-label="${escapeHtml(t('Save'))}">${codexIcon('check')}</button><button type="button" class="thread-rename-cancel" title="${escapeHtml(t('Cancel'))}" aria-label="${escapeHtml(t('Cancel'))}">${codexIcon('x')}</button>`;
-  const input=form.querySelector('input'),save=form.querySelector('button[type="submit"]');input.value=renamingThreadDraft;input.disabled=renamingThreadSaving;save.disabled=renamingThreadSaving||!renamingThreadDraft.trim();form.querySelector('.thread-rename-cancel').disabled=renamingThreadSaving;input.oninput=event=>{renamingThreadDraft=event.currentTarget.value;save.disabled=!renamingThreadDraft.trim()};input.onkeydown=event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();cancelThreadRename()}};form.querySelector('.thread-rename-cancel').onclick=cancelThreadRename;form.onsubmit=event=>submitThreadRename(event,thread.id);requestAnimationFrame(()=>{if(renamingThreadId===thread.id&&!renamingThreadSaving&&input.isConnected){input.focus();input.select()}});return form;
+  const input=form.querySelector('input');input.value=renamingThreadDraft;syncThreadRenameForm(form);input.oninput=event=>{renamingThreadDraft=event.currentTarget.value;syncThreadRenameForm(form)};input.onkeydown=event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();cancelThreadRename()}};form.querySelector('.thread-rename-cancel').onclick=cancelThreadRename;form.onsubmit=event=>submitThreadRename(event,thread.id);requestAnimationFrame(()=>{if(renamingThreadId===thread.id&&!renamingThreadSaving&&input.isConnected){input.focus();input.select()}});return form;
 }
 function beginThreadRename(thread){closeThreadActionMenu();renamingThreadId=thread.id;renamingThreadDraft=thread.name||titleOf(thread);renamingThreadSaving=false;renderThreads()}
 async function submitThreadRename(event,threadId){
   event.preventDefault();if(renamingThreadSaving||renamingThreadId!==threadId)return;const name=renamingThreadDraft.trim();if(!name){toast(t('Chat name cannot be empty'));return}renamingThreadSaving=true;renderThreads();
-  try{await rpc('thread/name/set',{threadId,name});const thread=state.threads.find(item=>item.id===threadId);if(thread)thread.name=name;if(state.active?.id===threadId)state.active.name=name;renamingThreadId=null;renamingThreadDraft='';toast(t('Chat renamed'));renderThreads();renderHeader()}
+  try{await rpc('thread/name/set',{threadId,name});const thread=state.threads.find(item=>item.id===threadId);if(thread)thread.name=name;if(state.active?.id===threadId)state.active.name=name;if(renamingThreadId===threadId){renamingThreadId=null;renamingThreadDraft='';renamingThreadSaving=false}toast(t('Chat renamed'));renderThreads();renderHeader()}
   catch(error){if(!error?.silentTransportSwitch)toast(error?.message||t('Could not rename this chat'),4200)}
-  finally{if(renamingThreadId===threadId){renamingThreadSaving=false;renderThreads()}else renamingThreadSaving=false}
+  finally{if(renamingThreadId===threadId){renamingThreadSaving=false;renderThreads()}}
 }
 function openThreadDeleteDialog(thread){const returnFocus=threadActionAnchor;closeThreadActionMenu();pendingDeleteThread={id:thread.id,title:titleOf(thread),returnFocus};$('#threadDeleteDescription').textContent=t('This will permanently delete “{title}”.',{title:pendingDeleteThread.title});const dialog=$('#threadDeleteDialog');if(!dialog.open)dialog.showModal();$('#confirmThreadDelete').focus()}
-function removeThreadFromState(threadId){state.threads=state.threads.filter(thread=>thread.id!==threadId);threadActivities.remove(threadId);modelSettings.remove(threadId);state.tokenUsage.delete(threadId);contextUsageMetadata.delete(threadId);if(profileStorage.getItem(ACTIVE_THREAD_STORAGE_KEY)===threadId)rememberActiveThread(null);if(state.active?.id===threadId)startNewTask();else renderThreads()}
+function removeThreadFromState(threadId){if(renamingThreadId===threadId){renamingThreadId=null;renamingThreadDraft='';renamingThreadSaving=false}state.threads=state.threads.filter(thread=>thread.id!==threadId);threadActivities.remove(threadId);modelSettings.remove(threadId);state.tokenUsage.delete(threadId);contextUsageMetadata.delete(threadId);if(profileStorage.getItem(ACTIVE_THREAD_STORAGE_KEY)===threadId)rememberActiveThread(null);if(state.active?.id===threadId)startNewTask();else renderThreads()}
 async function confirmThreadDelete(){
   const target=pendingDeleteThread;if(!target)return;const button=$('#confirmThreadDelete');button.disabled=true;button.setAttribute('aria-busy','true');
   try{await rpc('thread/delete',{threadId:target.id});removeThreadFromState(target.id);if($('#threadDeleteDialog').open)$('#threadDeleteDialog').close();pendingDeleteThread=null;toast(t('Chat deleted'))}
@@ -509,7 +516,11 @@ function renderThreadActivities(){
   }
 }
 function renderThreads(){
-  closeThreadActionMenu();const list=$('#threadList'),q=$('#threadSearch').value.trim().toLowerCase(),groups=new Map;list.innerHTML='';
+  const list=$('#threadList'),editor=list.querySelector('.thread-rename-form');
+  // Keep the live editor attached: rebuilding or moving it loses focus, caret
+  // and IME composition. Apply structural list changes after editing finishes.
+  if(renamingThreadId&&editor?.dataset.threadRename===renamingThreadId){syncThreadRenameForm(editor);renderThreadActivities();return}
+  closeThreadActionMenu();const q=$('#threadSearch').value.trim().toLowerCase(),groups=new Map;list.innerHTML='';
   if(renamingThreadId&&!state.threads.some(thread=>thread.id===renamingThreadId)){renamingThreadId=null;renamingThreadDraft='';renamingThreadSaving=false}
   for(const thread of state.threads){if(q&&!titleOf(thread).toLowerCase().includes(q)&&!thread.cwd?.toLowerCase().includes(q))continue;const key=sidebarProjectKey(thread),group=groups.get(key)||{key,threads:[],recency:0};group.threads.push(thread);group.recency=Math.max(group.recency,Number(thread.recencyAt||thread.updatedAt)||0);groups.set(key,group)}
   const currentKey=currentSidebarProjectKey(),ordered=[...groups.values()].sort((a,b)=>(a.key===currentKey?-1:b.key===currentKey?1:b.recency-a.recency));

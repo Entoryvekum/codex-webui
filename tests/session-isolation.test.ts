@@ -1022,6 +1022,81 @@ function sendEditedMessage(tab:any,turnId:string,text:string){
   return {turn,form};
 }
 
+describe('sidebar rename editing',()=>{
+  function beginRename(tab:any){
+    const frames:Array<()=>void>=[];
+    tab.dom.window.requestAnimationFrame=(callback:()=>void)=>{frames.push(callback);return frames.length};
+    const flushFrames=()=>{for(const frame of frames.splice(0))frame()};
+    tab.document.querySelector('.thread-item[data-id="editing"] .thread-more').click();
+    tab.document.querySelector('#renameThreadAction').click();flushFrames();
+    const input=tab.document.querySelector('.thread-rename-input'),form=input.closest('form');
+    return{input,form,flushFrames};
+  }
+  function typeName(tab:any,input:any,text:string){input.value=text;input.dispatchEvent(new tab.dom.window.InputEvent('input',{bubbles:true,inputType:'insertCompositionText',data:text,isComposing:true}))}
+
+  for(const transport of ['ws','sse'])test(`${transport} list polling preserves the rename input, composition, focus and selection`,async()=>{
+    let version=0;
+    const tab=await createTab(transport,'editing',payload=>{
+      if(payload.method==='thread/list')return rpcReply(payload,{data:[{id:'editing',name:'Original name',cwd:'/tmp/shared-project'},{id:'background',name:`Background ${++version}`,cwd:'/tmp/shared-project',updatedAt:version}]});
+      return historyRpcResult(payload);
+    });
+    try{
+      tab.api.state.connected=true;await tab.api.loadInitial();
+      const{input,flushFrames}=beginRename(tab);
+      expect(tab.document.activeElement).toBe(input);expect(input.selectionEnd).toBe(input.value.length);
+      input.dispatchEvent(new tab.dom.window.CompositionEvent('compositionstart',{bubbles:true}));
+      typeName(tab,input,'已经输入的名称');input.setSelectionRange(2,4,'backward');
+      for(let index=0;index<3;index++){
+        await tab.api.refreshThreadList();flushFrames();
+        expect(tab.document.querySelector('.thread-rename-input')).toBe(input);
+        expect(tab.document.activeElement).toBe(input);expect(input.value).toBe('已经输入的名称');
+        expect([input.selectionStart,input.selectionEnd,input.selectionDirection]).toEqual([2,4,'backward']);
+      }
+      tab.emit({type:'codex/notification',payload:{method:'thread/name/updated',params:{threadId:'editing',threadName:'Automatically generated title'}}});flushFrames();
+      expect(tab.document.querySelector('.thread-rename-input')).toBe(input);expect(input.value).toBe('已经输入的名称');
+      expect([input.selectionStart,input.selectionEnd,input.selectionDirection]).toEqual([2,4,'backward']);
+      tab.emit({type:'codex/notification',payload:{method:'thread/name/updated',params:{threadId:'background',threadName:'Background renamed'}}});flushFrames();
+      expect(tab.document.querySelector('.thread-rename-input')).toBe(input);expect(input.selectionStart).toBe(2);
+      tab.emit({type:'codex/notification',payload:{method:'turn/started',params:{threadId:'background',turn:{id:'running',status:'inProgress',items:[]}}}});
+      expect(tab.document.querySelector('.thread-item[data-id="background"] .thread-activity').dataset.activity).toBe('running');
+      input.dispatchEvent(new tab.dom.window.CompositionEvent('compositionend',{bubbles:true}));
+      input.setRangeText('新',input.selectionStart,input.selectionEnd,'end');
+      expect(input.value).toBe('已经新的名称');
+      tab.document.querySelector('.thread-rename-cancel').click();flushFrames();
+      expect(tab.document.querySelector('.thread-rename-input')).toBeNull();
+      expect(tab.document.querySelector('.thread-item[data-id="background"] .thread-name').textContent).toBe('Background renamed');
+    }finally{await flushUi();tab.dom.window.close()}
+  },30000);
+
+  test('save errors preserve the editor and caret for retry, and deletion exits editing',async()=>{
+    let release!:(result:any)=>void;
+    const tab=await createTab('ws','editing',payload=>{
+      if(payload.method==='thread/list')return rpcReply(payload,{data:[{id:'editing',name:'Original name',cwd:'/tmp/shared-project'}]});
+      if(payload.method==='thread/name/set')return new Promise(resolve=>{release=resolve});
+      return historyRpcResult(payload);
+    });
+    try{
+      tab.api.state.connected=true;await tab.api.loadInitial();
+      const{input,form,flushFrames}=beginRename(tab);
+      typeName(tab,input,'New name');input.setSelectionRange(3,3);
+      tab.emit({type:'codex/notification',payload:{method:'thread/name/updated',params:{threadId:'editing',threadName:'Automatically generated title'}}});flushFrames();
+      expect(input.value).toBe('New name');expect(input.selectionStart).toBe(3);
+      form.dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));await flushUi();flushFrames();
+      expect(tab.document.querySelector('.thread-rename-input')).toBe(input);expect(input.readOnly).toBe(true);
+      release({type:'rpc/error',id:tab.calls.findLast(call=>call.method==='thread/name/set').id,error:'Rename failed'});await flushUi();flushFrames();
+      expect(tab.document.querySelector('.thread-rename-input')).toBe(input);expect(input.readOnly).toBe(false);
+      expect(tab.document.activeElement).toBe(input);expect([input.selectionStart,input.selectionEnd]).toEqual([3,3]);
+      form.dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));await flushUi();
+      const saved=tab.calls.findLast(call=>call.method==='thread/name/set');expect(saved.params).toEqual({threadId:'editing',name:'New name'});
+      release(rpcReply(saved,{}));await flushUi();flushFrames();
+      expect(tab.document.querySelector('.thread-rename-input')).toBeNull();expect(tab.document.querySelector('.thread-name').textContent).toBe('New name');
+      beginRename(tab);
+      tab.emit({type:'codex/notification',payload:{method:'thread/deleted',params:{threadId:'editing'}}});
+      expect(tab.document.querySelector('.thread-rename-input')).toBeNull();expect(tab.document.querySelector('[data-id="editing"]')).toBeNull();
+    }finally{await flushUi();tab.dom.window.close()}
+  },30000);
+});
+
 describe('sidebar session activity',()=>{
   for(const transport of ['ws','sse'])test(`${transport} tracks background sessions and approvals without touching the open conversation`,async()=>{
     const tab=await createTab(transport,'foreground',payload=>{

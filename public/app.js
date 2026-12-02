@@ -22,6 +22,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { createTerminalConnection } from './terminal-connection.js';
 import { createFilesPanel } from './files-panel.js';
 import { createContextUsageView } from './context-usage.js';
+import { createModelSettings } from './model-settings.js';
 import { createThreadActivityTracker, nativeThreadActivity, threadActivityValue } from '../thread-activity.js';
 globalThis.__renderAssistantMarkdown = renderAssistantMarkdown;
 const $ = (s) => document.querySelector(s);
@@ -54,6 +55,7 @@ const profileStorage={
     catch{preferenceFallback.set(name,null)}
   },
 };
+const modelSettings=createModelSettings(profileStorage);
 let preferredPermissionMode=profileStorage.getItem('codex-webui-permission-mode')||'default';
 const state = { ws:null, events:null, transport:'connecting', wsFallbackTimer:null, rpcId:1, pending:new Map(), threads:[], active:null, speed:profileStorage.getItem('codex-webui-speed')||'default', fastModeEnabled:true, models:[], selectedModel:'', approvalModels:[], approvalModel:profileStorage.getItem('codex-webui-approval-model')||'', workspaceContext:null, projectless:false, composerMode:'local', planMode:false, permissionMode:preferredPermissionMode, permissionProfiles:[], permissionVisibility:{autoReview:profileStorage.getItem('codex-webui-permission-auto-review')==='true',fullAccess:profileStorage.getItem('codex-webui-permission-full-access')!=='false'}, goalMode:false, backgroundAgentsVisible:false, cloudStartingState:null, placeholderText:null, composerMentions:[], history:null, tokenUsage:new Map(), items:new Map(), turns:new Map(), activities:new Map(), activityItems:new Map(), sideTasks:new Map(), dividers:new Map(), changes:new Map(), requestCards:new Map(), pendingServerRequests:new Map(), motion:new Map(), turnDiffs:new Map(), activeReview:null, account:null, accountUsage:null, connected:false, everConnected:false, recovering:false, followConversationOutput:true, config:{home:'',defaultCwd:'',profile:codexProfile} };
 const conversationDiagnostics=createConversationDiagnostics();
@@ -273,14 +275,16 @@ function reasoningLabel(value){return String(value||'medium')}
 function modelDisplay(model,stripPrefix=false){const value=String(model?.displayName||model?.model||state.selectedModel||'Select model').trim();if(!stripPrefix)return value;return value.replace(/^GPT-/i,'').trim()||value}
 function selectedModel(){return state.models.find(x=>x.model===state.selectedModel)}
 function renderModels(){
-  const saved=profileStorage.getItem('codex-webui-model'),selection=selectModelState(state.models,saved);state.selectedModel=selection.model;
-  updateEfforts(selection.effort);syncModelLabel();renderModelMenuMain();syncApprovalModelControl();
+  const saved=modelSettings.current(state.active),selection=selectModelState(state.models,saved.model);state.selectedModel=saved.model||selection.model;
+  updateEfforts(saved.effort||selection.effort,Boolean(saved.effort));syncModelLabel();renderModelMenuMain();syncApprovalModelControl();
 }
-function chooseModel(model,keepOpen=false){const previous=$('#effortSelect').value;state.selectedModel=model;profileStorage.setItem('codex-webui-model',model);updateEfforts(previous);syncModelLabel();if(keepOpen)renderModelMenuMain();else closeModelMenu();toast(`Model: ${modelDisplay(selectedModel())}`)}
-function syncModelLabel(){const model=selectedModel(),speed=modelSpeed();$('#modelLabel').textContent=modelDisplay(model,true);$('#effortLabel').textContent=reasoningLabel($('#effortSelect').value)+(speed.available&&speed.selection==='fast'?` · ${t('Fast')}`:'')}
-function updateEfforts(preferred){
+function chooseModel(model,keepOpen=false){const previous=$('#effortSelect').value;state.selectedModel=model;updateEfforts(previous);modelSettings.choose(state.active?.id,{model,effort:$('#effortSelect').value});syncModelLabel();if(keepOpen)renderModelMenuMain();else closeModelMenu();toast(`Model: ${modelDisplay(selectedModel())}`)}
+function syncModelLabel(){const model=selectedModel(),speed=modelSpeed();$('#modelLabel').textContent=state.active&&!modelSettings.current(state.active).model?t('Select model'):modelDisplay(model,true);$('#effortLabel').textContent=reasoningLabel($('#effortSelect').value)+(speed.available&&speed.selection==='fast'?` · ${t('Fast')}`:'')}
+function updateEfforts(preferred,preserve=false){
   const model=selectedModel(),effort=$('#effortSelect');effort.innerHTML='';
-  const supported=model?.supportedReasoningEfforts||[{reasoningEffort:'medium'}],values=supported.map(item=>item.reasoningEffort).filter(Boolean),saved=profileStorage.getItem(`codex-webui-effort:${state.selectedModel}`),selected=[saved,preferred,model?.defaultReasoningEffort,values[0],'medium'].find(value=>values.includes(value))||'medium';
+  const supported=model?.supportedReasoningEfforts||[],values=supported.map(item=>item.reasoningEffort).filter(Boolean);
+  if(!values.length||preserve&&preferred&&!values.includes(preferred))values.push(preferred||model?.defaultReasoningEffort||'medium');
+  const selected=[preferred,model?.defaultReasoningEffort,values[0],'medium'].find(value=>values.includes(value))||'medium';
   for(const value of values.length?values:['medium']){const option=document.createElement('option');option.value=value;option.textContent=value;option.selected=value===selected;effort.append(option)}
   $('#effortLabel').textContent=reasoningLabel(effort.value);
 }
@@ -306,7 +310,7 @@ function receiveContextUsage(report,fence={}){
 function menuTitle(text,back=false){return `<div class="model-menu-title-row">${back?`<button type="button" class="model-menu-back" id="modelMenuBack" aria-label="Back">${codexIcon('chevronLeft')}</button>`:''}<div class="model-menu-title">${escapeHtml(text)}</div></div>`}
 function renderModelMenuMain(){const menu=$('#modelMenu'),model=selectedModel(),effort=$('#effortSelect');menu.innerHTML=`<div class="model-menu-view model-menu-view-main">${menuTitle('Reasoning')}<div class="model-menu-list" data-model-menu-efforts></div>${modelSpeed().available?`<div class="model-menu-separator"></div>${menuTitle('Speed')}<div class="model-menu-list" data-model-menu-speed></div>`:''}<div class="model-menu-separator"></div><button type="button" class="model-submenu-button" id="modelSubmenuButton"><span>Model</span><span class="model-submenu-value">${escapeHtml(modelDisplay(model))}</span>${codexIcon('chevronRight')}</button></div>`;const list=menu.querySelector('[data-model-menu-efforts]');for(const option of effort.options){const button=document.createElement('button');button.type='button';button.className='model-effort-row';button.dataset.value=option.value;button.setAttribute('aria-checked',String(option.selected));button.innerHTML=`<span data-i18n-ignore>${escapeHtml(reasoningLabel(option.value))}</span><span class="model-check">${option.selected?codexIcon('check'):''}</span>`;button.onclick=()=>chooseEffort(option.value);list.append(button)}menu.querySelector('#modelSubmenuButton').onclick=renderModelSubmenu;renderSpeedOptions()}
 function renderModelSubmenu(){const menu=$('#modelMenu');menu.innerHTML=`<div class="model-menu-view model-menu-view-models">${menuTitle('Model',true)}<div class="model-menu-list model-list"></div></div>`;menu.querySelector('#modelMenuBack').onclick=renderModelMenuMain;const list=menu.querySelector('.model-list');for(const model of state.models){const button=document.createElement('button');button.type='button';button.className='model-option';button.role='menuitemradio';button.dataset.model=model.model;button.setAttribute('aria-checked',String(model.model===state.selectedModel));button.innerHTML=`<span class="model-option-copy"><strong>${escapeHtml(modelDisplay(model))}</strong>${model.description?`<small>${escapeHtml(model.description)}</small>`:''}</span><span class="model-check">${model.model===state.selectedModel?codexIcon('check'):''}</span>`;button.onclick=()=>chooseModel(model.model);list.append(button)}}
-function chooseEffort(value){const effort=$('#effortSelect');if(![...effort.options].some(option=>option.value===value))return;effort.value=value;syncModelLabel();profileStorage.setItem(`codex-webui-effort:${state.selectedModel}`,value);closeModelMenu();toast(`Reasoning: ${reasoningLabel(value)}`)}
+function chooseEffort(value){const effort=$('#effortSelect');if(![...effort.options].some(option=>option.value===value))return;effort.value=value;modelSettings.choose(state.active?.id,{...modelSettings.current(state.active),effort:value});syncModelLabel();closeModelMenu();toast(`Reasoning: ${reasoningLabel(value)}`)}
 const speedLabels={default:'Use thread settings',standard:'Standard',fast:'Fast'};
 function modelSpeed(){return resolveModelSpeed(selectedModel(),state.speed,state.config.speedControl===true&&state.fastModeEnabled)}
 function speedRequestPolicy(){return state.config.speedControl===true?modelSpeed().policy:{}}
@@ -324,7 +328,8 @@ function chooseSpeed(value){
   state.speed=value;if(value==='default')profileStorage.removeItem('codex-webui-speed');else profileStorage.setItem('codex-webui-speed',value);
   syncModelLabel();closeModelMenu();toast(t('Speed: {speed}',{speed:t(speedLabels[value])}));
 }
-function modelRequestPolicy(includeEffort=false){const model=state.selectedModel,effort=$('#effortSelect').value,speed=speedRequestPolicy();if(!codexProfile)return includeEffort?{model,effort,...speed}:{model,...speed};const modelSaved=profileStorage.getItem('codex-webui-model')!==null,effortSaved=profileStorage.getItem(`codex-webui-effort:${model}`)!==null;return{...(modelSaved?{model}:{}),...(includeEffort&&effortSaved?{effort}:{}),...speed}}
+function modelRequestPolicy(includeEffort=false){const saved=modelSettings.current(state.active),useDefault=!state.active&&!codexProfile;return{...(saved.model||useDefault?{model:saved.model||state.selectedModel}:{}),...(includeEffort&&(saved.effort||useDefault)?{effort:saved.effort||$('#effortSelect').value}:{}),...speedRequestPolicy()}}
+addEventListener('storage',event=>{if(event.key===null||event.key===profileStorageKey(modelSettings.storageKey(state.active?.id),codexProfile))renderModels()});
 function openModelMenu(view='main'){closeApprovalModelMenu();closePermissionMenu();if(view==='models')renderModelSubmenu();else renderModelMenuMain();$('#modelMenu').hidden=false;$('#modelButton').setAttribute('aria-expanded','true')}
 function toggleModelMenu(){const menu=$('#modelMenu');if(menu.hidden)openModelMenu();else closeModelMenu()}
 function closeModelMenu(){const menu=$('#modelMenu');menu.hidden=true;$('#modelButton').setAttribute('aria-expanded','false')}
@@ -420,7 +425,7 @@ function resetReviewState(){state.turnDiffs.clear();state.activeReview=null;revi
 function clearConversationRuntime(){for(const animation of state.motion.values())animation?.destroy?.();queueSyncGeneration++;queueStartInFlight=null;conversationView.reset();restoredReasoningTokens.clear();state.items.clear();state.turns.clear();state.activities.clear();state.activityItems.clear();state.sideTasks.clear();state.dividers.clear();state.motion.clear();state.requestCards.clear();renderSideTasks()}
 function rememberActiveThread(id){if(id)profileStorage.setItem(ACTIVE_THREAD_STORAGE_KEY,String(id));else profileStorage.removeItem(ACTIVE_THREAD_STORAGE_KEY)}
 function syncActiveThreadRoute(id){history.replaceState(history.state,'',threadPath(id,location.pathname+location.search+location.hash))}
-function startNewTask(){conversationController.stopPolling();conversationStore.reset({profile:codexProfile});conversationRequestGate.next();resetActiveThreadSync();$('#sendButton').dataset.turnId='';rememberActiveThread(null);syncActiveThreadRoute(null);state.active=null;state.composerMentions=[];state.history=null;state.followConversationOutput=true;conversationLastScrollTop=0;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();$('#threadTitle').textContent=t('New task');$('#threadPath').textContent=state.projectless?'':$('#projectPath').textContent;$('#prompt').value='';setPlanMode(false);syncProjectControl();renderContextTray();renderContextUsage();resizePrompt();if(!$('#summaryPanel').hidden)syncSummaryPanel();showEmpty();renderThreads();$('#prompt').focus();syncFilesPanel()}
+function startNewTask(){conversationController.stopPolling();conversationStore.reset({profile:codexProfile});conversationRequestGate.next();resetActiveThreadSync();$('#sendButton').dataset.turnId='';rememberActiveThread(null);syncActiveThreadRoute(null);state.active=null;renderModels();state.composerMentions=[];state.history=null;state.followConversationOutput=true;conversationLastScrollTop=0;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();$('#threadTitle').textContent=t('New task');$('#threadPath').textContent=state.projectless?'':$('#projectPath').textContent;$('#prompt').value='';setPlanMode(false);syncProjectControl();renderContextTray();renderContextUsage();resizePrompt();if(!$('#summaryPanel').hidden)syncSummaryPanel();showEmpty();renderThreads();$('#prompt').focus();syncFilesPanel()}
 function useSelectedFolder(){if(!folderBrowse.selected)return;setWorkspace(folderBrowse.selected);$('#folderDialog').close();startNewTask()}
 function useProjectless(){setProjectless();$('#folderDialog').close();startNewTask()}
 function titleOf(t){return (t.name||t.preview||'Untitled task').replace(/\s+/g,' ').trim().slice(0,110)}
@@ -445,7 +450,7 @@ async function submitThreadRename(event,threadId){
   finally{if(renamingThreadId===threadId){renamingThreadSaving=false;renderThreads()}else renamingThreadSaving=false}
 }
 function openThreadDeleteDialog(thread){const returnFocus=threadActionAnchor;closeThreadActionMenu();pendingDeleteThread={id:thread.id,title:titleOf(thread),returnFocus};$('#threadDeleteDescription').textContent=t('This will permanently delete “{title}”.',{title:pendingDeleteThread.title});const dialog=$('#threadDeleteDialog');if(!dialog.open)dialog.showModal();$('#confirmThreadDelete').focus()}
-function removeThreadFromState(threadId){state.threads=state.threads.filter(thread=>thread.id!==threadId);threadActivities.remove(threadId);state.tokenUsage.delete(threadId);contextUsageMetadata.delete(threadId);if(profileStorage.getItem(ACTIVE_THREAD_STORAGE_KEY)===threadId)rememberActiveThread(null);if(state.active?.id===threadId)startNewTask();else renderThreads()}
+function removeThreadFromState(threadId){state.threads=state.threads.filter(thread=>thread.id!==threadId);threadActivities.remove(threadId);modelSettings.remove(threadId);state.tokenUsage.delete(threadId);contextUsageMetadata.delete(threadId);if(profileStorage.getItem(ACTIVE_THREAD_STORAGE_KEY)===threadId)rememberActiveThread(null);if(state.active?.id===threadId)startNewTask();else renderThreads()}
 async function confirmThreadDelete(){
   const target=pendingDeleteThread;if(!target)return;const button=$('#confirmThreadDelete');button.disabled=true;button.setAttribute('aria-busy','true');
   try{await rpc('thread/delete',{threadId:target.id});removeThreadFromState(target.id);if($('#threadDeleteDialog').open)$('#threadDeleteDialog').close();pendingDeleteThread=null;toast(t('Chat deleted'))}
@@ -520,6 +525,7 @@ function createConversationHistory(threadId,initialCursor=null){
 }
 function activateConversation(thread,history,retiredTurnIds=[]){
   resetActiveThreadSync();conversationStore.reset({threadId:thread.id,profile:codexProfile,retiredTurnIds});state.active={...thread,turns:[]};state.history=history;
+  modelSettings.remember(thread);renderModels();
   if(retiredTurnIds.length){state.tokenUsage.delete(thread.id);contextUsageMetadata.set(thread.id,{invalidBefore:Date.now()})}
   rememberActiveThread(thread.id);syncActiveThreadRoute(thread.id);state.composerMentions=[];state.followConversationOutput=true;conversationLastScrollTop=0;
   clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();
@@ -619,8 +625,9 @@ async function openThread(id,fallbackSummary=null){
   const deferred=Boolean(fallbackSummary&&!listedSummary),history=createConversationHistory(id);
   try{
     if(!deferred){activateConversation({...summary,id},history);history.loading=true;renderConversationHistoryControl()}
-    const result=await rpc('thread/read',{threadId:id,includeTurns:false});
+    const modelVersion=modelSettings.beginRead(),result=await rpc('thread/read',{threadId:id,includeTurns:false});
     if(!conversationRequestGate.isCurrent(requestId))return false;
+    modelSettings.observe(result.thread,modelVersion);
     history.metadataLoaded=true;
     if(deferred){
       const page=await rpc('thread/turns/list',conversationPageParams(id));
@@ -628,7 +635,7 @@ async function openThread(id,fallbackSummary=null){
       activateConversation({...summary,...result.thread},history);applyConversationPage(history,page,true);receiveContextUsage(page.contextUsage);renderConversationHistoryControl();renderPendingServerRequests();
       if(!$('#conversation').children.length)showEmpty();scrollOpenedThreadToBottom();scheduleActiveThreadSync(0);void syncThreadQueue(id);return true;
     }
-    state.active={...state.active,...result.thread,turns:state.active.turns};renderHeader();
+    state.active={...state.active,...result.thread,turns:state.active.turns};renderHeader();renderModels();
     history.loading=false;
     return await loadConversationPage(history,true);
   }catch(error){
@@ -661,6 +668,12 @@ async function applyActiveReviewPatch(){const review=state.activeReview;if(!revi
 
 function isActiveThreadEvent(p){return Boolean(state.active?.id)&&(!p.threadId||p.threadId===state.active.id)}
 function onNotification(method,p){
+  if(method==='thread/settings/updated'){
+    const settings=p.threadSettings||{},thread={id:p.threadId,model:settings.model,...(Object.hasOwn(settings,'effort')?{reasoningEffort:settings.effort}:{})};
+    modelSettings.observe(thread);
+    if(state.active?.id===p.threadId){state.active={...state.active,...thread};renderModels()}
+    return;
+  }
   if(method==='thread/status/changed'){threadActivities.update(p.threadId,nativeThreadActivity(p.status)||'unknown');renderThreadActivities()}
   if(method==='turn/started'||method==='turn/completed'){if(method==='turn/started')threadActivities.startTurn(p.threadId,p.turn?.id);else threadActivities.finishTurn(p.threadId,p.turn?.id);renderThreadActivities();refreshThreadsSoon()}
   if((method.startsWith('item/')||method.startsWith('turn/')||(method==='error'&&(p.threadId||p.turnId)))&&!isActiveThreadEvent(p))return;
@@ -730,7 +743,8 @@ function renderContextTray(){const tray=$('#composerContextTray');tray.innerHTML
 function selectComposerAutocomplete(index=autocompleteState.selected){const item=autocompleteState.items[index],match=autocompleteState.match;if(!item||!match)return;const id=item.id;if(item.source==='action'&&id==='choose-project'){closeComposerAutocomplete();openFolderPicker()}else if(item.source==='file'||item.source==='folder'){applyAutocompleteToken(match,`@${item.path}`);if(!state.composerMentions.some(mention=>mention.id===item.id))state.composerMentions.push({...item});renderContextTray();closeComposerAutocomplete()}else if(item.source==='task'){applyAutocompleteToken(match,`@${item.title}`);if(!state.composerMentions.some(mention=>mention.id===item.id))state.composerMentions.push({...item});renderContextTray();closeComposerAutocomplete()}else{if(id==='init')applyAutocompleteToken(match,'/init');closeComposerAutocomplete();if(id==='plan'){setPlanMode(!state.planMode);$('#prompt').value='';resizePrompt()}else if(id==='model'){ $('#prompt').value='';resizePrompt();openModelMenu()}else if(id==='reasoning'){ $('#prompt').value='';resizePrompt();openModelMenu()}else if(id==='project'){ $('#prompt').value='';resizePrompt();openFolderPicker()}else if(id==='mcp'){ $('#prompt').value='';resizePrompt();toast('MCP status requires the native desktop status surface.')}else if(id==='compact'){ $('#prompt').value='';resizePrompt();toast('Compact requires the native desktop command bridge.')}else if(id==='status'){ $('#prompt').value='';resizePrompt();toast(state.active?.id?`Task ${state.active.id}`:'No active task')}}requestAnimationFrame(()=>$('#prompt').focus())}
 function handlePromptInput(){resizePrompt();updateComposerAutocomplete()}
 function handlePromptKeydown(event){if(event.key==='Enter'&&!event.shiftKey&&(event.ctrlKey||event.metaKey)){event.preventDefault();closeComposerAutocomplete();void submitPrompt({preventDefault(){},immediate:true});return}const open=!$('#composerAutocomplete').hidden;if(open){if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();moveComposerAutocomplete(event.key==='ArrowDown'?1:-1);return}if((event.key==='Enter'&&!event.shiftKey)||event.key==='Tab'){event.preventDefault();selectComposerAutocomplete();return}if(event.key==='Escape'){event.preventDefault();closeComposerAutocomplete();return}}if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();$('#composer').requestSubmit()}}
-async function resumeActiveThread(){const threadId=state.active?.id;if(!threadId)return null;ensureConversationContext();const {result:resumed}=await conversationController.request('thread/resume',{threadId,excludeTurns:true});if(state.active?.id!==threadId)throw transportSwitchError();state.active={...state.active,...resumed.thread,turns:state.active.turns};renderHeader();return resumed}
+function threadFromModelResult(result){return{...result.thread,...(typeof result.model==='string'?{model:result.model}:{}),...(Object.hasOwn(result,'reasoningEffort')?{reasoningEffort:result.reasoningEffort}:{})}}
+async function resumeActiveThread(){const threadId=state.active?.id;if(!threadId)return null;ensureConversationContext();const modelVersion=modelSettings.beginRead(),{result:resumed}=await conversationController.request('thread/resume',{threadId,excludeTurns:true});if(state.active?.id!==threadId)throw transportSwitchError();const thread=threadFromModelResult(resumed);modelSettings.observe(thread,modelVersion);state.active={...state.active,...thread,turns:state.active.turns};renderHeader();renderModels();return resumed}
 function prependThread(thread){state.threads=[thread,...state.threads.filter(existing=>existing.id!==thread.id)];renderThreads()}
 async function forkConversationAt(turnId,button){
   const threadId=state.active?.id;if(!threadId||!turnId||activeTurnId())return;button.disabled=true;button.setAttribute('aria-busy','true');
@@ -853,10 +867,13 @@ async function submitPrompt(event){
     if(!state.active){
       const startingProjectless=state.projectless,cwd=$('#projectPath').textContent.replace(/^~/,state.config.home);
       const {result:res}=await conversationController.request('thread/start',{cwd,...modelRequestPolicy(),...permissionThreadPolicy(),sessionStartSource:'startup'});
-      state.active={...res.thread,turns:[],projectless:startingProjectless};ensureConversationContext();
+      const thread=threadFromModelResult(res),draft=modelSettings.pending(null);modelSettings.observe(thread);if(Object.keys(draft).length)modelSettings.choose(thread.id,draft);
+      state.active={...thread,turns:[],projectless:startingProjectless};ensureConversationContext();renderModels();
       rememberActiveThread(state.active.id);syncActiveThreadRoute(state.active.id);state.threads.unshift(state.active);renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML='';
     }else if(state.active.canAcceptDirectInput!==true)await resumeActiveThread();
-    started=true;await conversationController.send({method:'turn/start',params:{threadId:state.active.id,clientUserMessageId,input:inputItems,...modelRequestPolicy(true),cwd:state.active.cwd,...permissionTurnPolicy(state.active.cwd)},clientUserMessageId,kind:'start'});
+    const threadId=state.active.id,policy=modelRequestPolicy(true),pendingModel=modelSettings.pending(threadId),modelVersion=modelSettings.beginRead();
+    started=true;await conversationController.send({method:'turn/start',params:{threadId,clientUserMessageId,input:inputItems,...policy,cwd:state.active.cwd,...permissionTurnPolicy(state.active.cwd)},clientUserMessageId,kind:'start'});
+    modelSettings.confirm(threadId,policy,pendingModel,modelVersion);if(state.active?.id===threadId)renderModels();
   }catch(error){
     if(!error.staleConversation&&(!started||isExplicitRejection(error)))restoreInput();
     if(!started)ingestConversation({type:'delivery',clientUserMessageId,status:'failed',context});

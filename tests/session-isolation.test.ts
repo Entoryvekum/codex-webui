@@ -115,6 +115,109 @@ describe('same-project session isolation',()=>{
 
 async function flushUi(){for(let i=0;i<60;i++)await Promise.resolve()}
 
+describe('conversation model settings',()=>{
+  const models=[
+    {model:'gpt-model-a',displayName:'Model A',isDefault:true,defaultReasoningEffort:'medium',supportedReasoningEfforts:['low','medium','xhigh'].map(reasoningEffort=>({reasoningEffort}))},
+    {model:'gpt-model-b',displayName:'Model B',defaultReasoningEffort:'medium',supportedReasoningEfforts:['low','medium','xhigh'].map(reasoningEffort=>({reasoningEffort}))},
+  ];
+  const thread=(id:string)=>({id,name:id,cwd:'/tmp/shared-project',model:'gpt-model-a',reasoningEffort:id==='original'?'xhigh':'low',canAcceptDirectInput:true});
+  const rpc=(payload:any)=>{
+    if(payload.method==='model/list')return rpcReply(payload,{data:models});
+    if(payload.method==='thread/list')return rpcReply(payload,{data:['original','other'].map(thread)});
+    if(payload.method==='thread/read')return rpcReply(payload,{thread:thread(payload.params.threadId)});
+    return historyRpcResult(payload);
+  };
+  function chooseModel(tab:any,model:string){tab.document.querySelector('#modelButton').click();tab.document.querySelector('#modelSubmenuButton').click();tab.document.querySelector(`[data-model="${model}"]`).click()}
+  function chooseEffort(tab:any,effort:string){tab.document.querySelector('#modelButton').click();tab.document.querySelector(`[data-value="${effort}"]`).click()}
+
+  for(const transport of ['ws','sse'])for(const profile of [undefined,'bifrost'])test(`${transport} model and effort follow the conversation in ${profile||'subscriptions'}`,async()=>{
+    const key=profile?'codex-webui-model:profile:bifrost':'codex-webui-model';
+    const tab=await createTab(transport,'unused',rpc,{profile,restoreThread:true,storage:{[key]:'gpt-model-b'}});
+    try{
+      await tab.api.loadInitial();await tab.api.openThread('original');
+      expect(tab.api.state.selectedModel).toBe('gpt-model-a');expect(tab.document.querySelector('#effortSelect').value).toBe('xhigh');
+      tab.api.startNewTask();chooseModel(tab,'gpt-model-b');chooseEffort(tab,'low');
+      await tab.api.openThread('original');
+      expect(tab.api.state.selectedModel).toBe('gpt-model-a');expect(tab.document.querySelector('#effortSelect').value).toBe('xhigh');
+      await tab.api.openThread('other');expect(tab.document.querySelector('#effortSelect').value).toBe('low');
+      chooseModel(tab,'gpt-model-b');
+      await tab.api.openThread('original');expect(tab.api.modelRequestPolicy(true)).toMatchObject({model:'gpt-model-a',effort:'xhigh'});
+      await tab.api.openThread('other');expect(tab.api.modelRequestPolicy(true)).toMatchObject({model:'gpt-model-b',effort:'low'});
+      tab.api.startNewTask();expect(tab.api.state.selectedModel).toBe('gpt-model-b');expect(tab.document.querySelector('#effortSelect').value).toBe('low');
+      expect(tab.dom.window.localStorage.getItem(key)).toBe('gpt-model-b');
+      expect(tab.calls.some(call=>['turn/start','thread/resume','thread/settings/update'].includes(call.method))).toBe(false);
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  test('refresh restores an unsent per-conversation choice without changing other conversations',async()=>{
+    const first=await createTab('ws','unused',rpc,{profile:'bifrost',restoreThread:true});
+    let storage:Record<string,string>;
+    try{await first.api.loadInitial();await first.api.openThread('other');chooseModel(first,'gpt-model-b');chooseEffort(first,'xhigh');storage=Object.fromEntries(Object.entries(first.dom.window.localStorage))}
+    finally{first.dom.window.close()}
+    const refreshed=await createTab('ws','unused',rpc,{profile:'bifrost',restoreThread:true,thread:'other',storage});
+    try{
+      await refreshed.api.loadInitial();expect(refreshed.api.modelRequestPolicy(true)).toMatchObject({model:'gpt-model-b',effort:'xhigh'});
+      await refreshed.api.openThread('original');expect(refreshed.api.modelRequestPolicy(true)).toMatchObject({model:'gpt-model-a',effort:'xhigh'});
+    }finally{refreshed.dom.window.close()}
+  },30000);
+
+  test('new-chat model and effort survive thread creation and are passed to the first turn',async()=>{
+    const tab=await createTab('ws','unused',payload=>{
+      if(payload.method==='thread/start')return rpcReply(payload,{thread:{...thread('created'),model:'gpt-model-b'},model:'gpt-model-b',reasoningEffort:'medium'});
+      if(payload.method==='turn/start')return rpcReply(payload,{turn:{id:'first-turn',status:'inProgress',items:[]}});
+      return rpc(payload);
+    },{profile:'bifrost',restoreThread:true});
+    try{
+      await tab.api.loadInitial();chooseModel(tab,'gpt-model-b');chooseEffort(tab,'low');
+      tab.document.querySelector('#prompt').value='Mocked first turn';tab.document.querySelector('#composer').dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));await flushUi();
+      expect(tab.calls.find(call=>call.method==='thread/start').params.model).toBe('gpt-model-b');
+      expect(tab.calls.find(call=>call.method==='turn/start').params).toMatchObject({threadId:'created',model:'gpt-model-b',effort:'low'});
+      await tab.api.openThread('original');expect(tab.api.state.selectedModel).toBe('gpt-model-a');
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  test('resume does not overwrite pending picks and later native model changes are reflected',async()=>{
+    const tab=await createTab('ws','unused',payload=>{
+      if(payload.method==='thread/read')return rpcReply(payload,{thread:{...thread('original'),canAcceptDirectInput:false}});
+      if(payload.method==='thread/resume')return rpcReply(payload,{thread:thread('original'),model:'gpt-model-a',reasoningEffort:'xhigh'});
+      if(payload.method==='turn/start')return rpcReply(payload,{turn:{id:'resumed-turn',status:'inProgress',items:[]}});
+      return rpc(payload);
+    },{profile:'bifrost',restoreThread:true});
+    try{
+      await tab.api.loadInitial();await tab.api.openThread('original');chooseModel(tab,'gpt-model-b');chooseEffort(tab,'low');
+      tab.document.querySelector('#prompt').value='Mocked resume';tab.document.querySelector('#composer').dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));await flushUi();
+      expect(tab.calls.find(call=>call.method==='turn/start').params).toMatchObject({model:'gpt-model-b',effort:'low'});
+      tab.emit({type:'codex/notification',payload:{method:'thread/settings/updated',params:{threadId:'original',threadSettings:{model:'gpt-model-a',effort:'xhigh'}}}});
+      expect(tab.api.state.selectedModel).toBe('gpt-model-a');expect(tab.document.querySelector('#effortSelect').value).toBe('xhigh');
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  test('a historical model missing from the catalog is shown rather than replaced by a global choice',async()=>{
+    const tab=await createTab('ws','unused',payload=>payload.method==='thread/read'?rpcReply(payload,{thread:{...thread('original'),model:'retired/model'}}):rpc(payload),{profile:'bifrost',restoreThread:true});
+    try{
+      await tab.api.loadInitial();await tab.api.openThread('original');
+      expect(tab.document.querySelector('#modelLabel').textContent).toBe('retired/model');
+      expect(tab.api.modelRequestPolicy(true)).toMatchObject({model:'retired/model',effort:'xhigh'});
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  test('storage changes synchronize only the current conversation and retain native reasoning levels',async()=>{
+    const tab=await createTab('ws','unused',payload=>payload.method==='thread/read'?rpcReply(payload,{thread:{...thread('original'),reasoningEffort:'max'}}):rpc(payload),{profile:'bifrost',restoreThread:true});
+    try{
+      await tab.api.loadInitial();await tab.api.openThread('original');
+      expect(tab.document.querySelector('#effortSelect').value).toBe('max');expect(tab.api.modelRequestPolicy(true).effort).toBe('max');
+      const {window}=tab.dom;
+      for(const id of ['other','original']){
+        const key=`codex-webui-thread-model-settings:${id}:profile:bifrost`;
+        window.localStorage.setItem(key,JSON.stringify({model:'gpt-model-b',effort:'low'}));
+        window.dispatchEvent(new window.StorageEvent('storage',{key}));
+        expect(tab.api.state.selectedModel).toBe(id==='other'?'gpt-model-a':'gpt-model-b');
+      }
+      expect(tab.api.modelRequestPolicy(true)).toMatchObject({model:'gpt-model-b',effort:'low'});
+    }finally{tab.dom.window.close()}
+  },30000);
+});
+
 describe('model speed control',()=>{
   const key='codex-webui-speed';
   const fastModel={model:'gpt-6.1-sol',displayName:'GPT-6.1-Sol',isDefault:true,defaultReasoningEffort:'high',supportedReasoningEfforts:[{reasoningEffort:'high'}],serviceTiers:[{id:'priority',name:'Fast',description:'Faster output'}]};

@@ -6,14 +6,14 @@ const populated = value => Array.isArray(value) ? value.some(part => typeof part
 // Merge ordering constraints without deleting absent entries. A history page
 // with no overlap precedes known turns; a newly observed live turn follows them.
 export function mergeOrder(current, incoming, prepend = false) {
-  const result = [...current];
+  const result = [...current], present = new Set(current);
   let previous = null;
   for (let i = 0; i < incoming.length; i++) {
     const key = incoming[i];
-    if (result.includes(key)) { previous = key; continue }
-    const following = incoming.slice(i + 1).find(next => result.includes(next));
+    if (present.has(key)) { previous = key; continue }
+    const following = incoming.slice(i + 1).find(next => present.has(next));
     const index = following ? result.indexOf(following) : previous ? result.indexOf(previous) + 1 : prepend ? 0 : result.length;
-    result.splice(index, 0, key); previous = key;
+    result.splice(index, 0, key); present.add(key); previous = key;
   }
   return result;
 }
@@ -271,6 +271,7 @@ export function createConversationStore(initial = {}, { diagnostics, submissionJ
     if (!event || !isCurrent(event.context) || event.threadId && event.threadId !== state.context?.threadId) { diagnostics?.record(event, state, 'stale-context'); return false }
     if (state.retiredTurns.has(event.turnId || event.turn?.id)) { diagnostics?.record(event, state, 'retired-turn'); return false }
     state.revision++;
+    let rebuildGroups = true;
     switch (event.type) {
       case 'history': {
         const before = [...state.order];
@@ -282,14 +283,18 @@ export function createConversationStore(initial = {}, { diagnostics, submissionJ
       case 'snapshot': mergeTurn(event.turn, event); break;
       case 'item': upsert(event.turnId, event.item, event); break;
       case 'delta': {
-        const current = lookup(event.turnId, event.itemId)?.data || { id: event.itemId, type: event.itemType, status: 'inProgress' };
+        const existing = lookup(event.turnId, event.itemId);
+        const current = existing?.data || { id: event.itemId, type: event.itemType, status: 'inProgress' };
         const item = { ...current };
         if (event.field === 'summary' || event.field === 'content') {
           const parts = [...(current[event.field] || [])];
           while (parts.length <= event.index) parts.push('');
           parts[event.index] = (parts[event.index] || '') + event.delta; item[event.field] = parts;
         } else item[event.field] = (current[event.field] || '') + event.delta;
-        upsert(event.turnId, item, event); break;
+        upsert(event.turnId, item, event);
+        // Appending text to an existing item cannot change reasoning segment
+        // boundaries. New items still take the normal reconciliation path.
+        rebuildGroups = !existing; break;
       }
       case 'terminalInput': {
         const entity = lookup(event.turnId, event.itemId);
@@ -388,11 +393,22 @@ export function createConversationStore(initial = {}, { diagnostics, submissionJ
       case 'interruptedByUser': { const turn = ensureTurn(event.turnId); turn.data.interruptionSource = 'user'; turn.version = state.revision; break }
       default: diagnostics?.record(event, state, 'unknown-event'); return false;
     }
-    if (event.turnId && state.turns.has(event.turnId)) rebuildReasoning(state.turns.get(event.turnId));
+    if (rebuildGroups && event.turnId && state.turns.has(event.turnId)) rebuildReasoning(state.turns.get(event.turnId));
     persistSubmissions();
     diagnostics?.record(event, state);
     if (!event.silent) for (const listener of listeners) listener(event, state);
     return true;
+  }
+  function projectGroup(turn, group) {
+    const members = group.members.map(key => state.entities.get(key)).filter(member => member && !member.uncertain).map(member => member.data);
+    if (members.every(item => item.synthetic) && group.settled && !group.tokens) return null;
+    return { id: group.id, type: 'reasoning', reasoningGroup: true, synthetic: members.every(item => item.synthetic), status: group.settled ? 'completed' : 'inProgress', summary: members.flatMap(item => item.summary || []), content: members.flatMap(item => item.content || []), ...(group.tokens > 0 ? { reasoningTokens: group.tokens } : {}), _key: `reasoning:${turn.key}:${group.id}` };
+  }
+  function projectItem(turnId, itemId, grouped = false) {
+    const turn = state.turns.get(turnId), entity = lookup(turnId, itemId);
+    if (!turn || !entity || grouped && entity.uncertain) return null;
+    const group = grouped && turn.groups.get(turn.itemGroups.get(entity.key));
+    return group ? projectGroup(turn, group) : { ...entity.data, _key: entity.key };
   }
   function projectTurn(id, grouped = false) {
     const turn = state.turns.get(id);
@@ -404,9 +420,7 @@ export function createConversationStore(initial = {}, { diagnostics, submissionJ
       if (group) {
         if (emitted.has(group.id)) continue;
         emitted.add(group.id);
-        const members = group.members.map(member => state.entities.get(member)).filter(member => member && !member.uncertain).map(member => member.data);
-        if (members.every(item => item.synthetic) && group.settled && !group.tokens) continue;
-        items.push({ id: group.id, type: 'reasoning', reasoningGroup: true, synthetic: members.every(item => item.synthetic), status: group.settled ? 'completed' : 'inProgress', summary: members.flatMap(item => item.summary || []), content: members.flatMap(item => item.content || []), ...(group.tokens > 0 ? { reasoningTokens: group.tokens } : {}), _key: `reasoning:${turn.key}:${group.id}` });
+        const projected = projectGroup(turn, group); if (projected) items.push(projected);
       } else items.push({ ...entity.data, _key: entity.key });
     }
     return { ...turn.data, id, items };
@@ -418,6 +432,7 @@ export function createConversationStore(initial = {}, { diagnostics, submissionJ
     readFence: () => ({ context: { ...state.context }, since: state.revision }),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
     turn: projectTurn,
+    item: projectItem,
     turns: (grouped = false) => state.order.map(id => projectTurn(id, grouped)),
     reasoningRecords: id => [...(state.turns.get(id)?.groups.values() || [])].filter(group => group.settled).map(group => ({ id: group.id, members: group.members.map(key => state.entities.get(key)?.data.id), tokens: group.tokens, settled: true })),
     pending: () => state.queue.map(id => state.submissions.get(id)).filter(record => record && record.status !== 'accepted'),

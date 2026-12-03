@@ -25,3 +25,11 @@ exactly-once delivery guarantee and must not be deduplicated by equal content.
 
 Tests use synthetic fixtures and an injected clock/RPC scheduler. Keep HTTP and
 native runtime integration tests outside the default offline suite.
+
+Streaming deltas update the store and cached item projections synchronously.
+Existing message/tool/reasoning nodes paint their latest value once per animation
+frame, without projecting all history or revisiting earlier activities. New
+items, history reads and lifecycle changes reconcile immediately and include any
+buffered text. Navigation/revert cancels pending paints; a stale frame cannot
+update the next context. DOM batching never delays protocol ingestion or input
+acknowledgments.

@@ -58,9 +58,11 @@ async function createTab(transport:string,threadId:string,handleRpc?:(payload:an
   window.eval(source);
   for(let i=0;i<5;i++)await Promise.resolve();
   const api=window.__codexWebuiDebug;
+  // Explicit frame boundaries keep the mocked transport deterministic.
+  const notify=api.notify;api.notify=(...args:any[])=>{const result=notify(...args);api.flushConversationRender();return result};
   expect(api.state.transport).toBe(transport);
   if(!tabOptions.restoreThread){api.startNewTask();api.state.active={id:threadId,name:threadId,cwd:'/tmp/shared-project',turns:[]};api.renderHeader()}
-  return {dom,api,calls,document:window.document,emit(message:any){(api.state.transport==='ws'?socket:events).onmessage({data:JSON.stringify(message)})}};
+  return {dom,api,calls,document:window.document,emit(message:any){(api.state.transport==='ws'?socket:events).onmessage({data:JSON.stringify(message)});api.flushConversationRender()}};
 }
 
 describe('same-project session isolation',()=>{
@@ -114,6 +116,31 @@ describe('same-project session isolation',()=>{
 });
 
 async function flushUi(){for(let i=0;i<60;i++)await Promise.resolve()}
+
+describe('streaming render isolation',()=>{
+  for(const transport of ['ws','sse'])test(`${transport} buffers dense text without reprojecting long history and keeps cached state current`,async()=>{
+    const tab=await createTab(transport,'streaming-thread');
+    try{
+      tab.api.syncTurnSnapshot({id:'stream-turn',status:'inProgress',items:[
+        {id:'stream-user',type:'userMessage',content:[{type:'text',text:'Preserve this bubble'}]},
+        ...Array.from({length:200},(_,i)=>({id:`old-tool-${i}`,type:'commandExecution',status:'completed',command:'echo done',aggregatedOutput:'done'})),
+        {id:'stream-answer',type:'agentMessage',phase:'commentary',text:''},
+      ]});
+      const turns=tab.api.state.active.turns,answer=turns[0].items.at(-1),activities=tab.api.state.activityItems;
+      const body=tab.document.querySelector('[data-item-id="stream-answer"] .message-text')||tab.api.state.items.get('stream-answer').querySelector('.message-text');
+      const bubble=tab.document.querySelector('[data-item-id="stream-user"]');
+      const frames:Array<()=>void>=[];tab.dom.window.requestAnimationFrame=(callback:()=>void)=>{frames.push(callback);return frames.length};
+      tab.api.conversationStore.turns=()=>{throw new Error('No full projections for streaming deltas')};
+      const connection=transport==='ws'?tab.api.state.ws:tab.api.state.events;
+      for(let i=0;i<80;i++)connection.onmessage({data:JSON.stringify({type:'codex/notification',payload:{method:'item/agentMessage/delta',params:{threadId:'streaming-thread',turnId:'stream-turn',itemId:'stream-answer',delta:'字'}}})});
+      expect(frames).toHaveLength(1);expect(body.dataset.raw).toBe('');
+      expect(answer.text).toBe('字'.repeat(80));expect(tab.api.state.active.turns).toBe(turns);expect(tab.api.state.activityItems).toBe(activities);
+      frames[0]();expect(body.dataset.raw).toBe('字'.repeat(80));expect(bubble.isConnected).toBe(true);
+      expect(tab.api.state.activityItems.get('stream-turn').get('stream-answer').text).toBe('字'.repeat(80));
+      expect(tab.calls.some(call=>['turn/start','thread/resume','turn/interrupt','thread/revert'].includes(call.method))).toBe(false);
+    }finally{tab.dom.window.close()}
+  },30000);
+});
 
 describe('conversation model settings',()=>{
   const models=[

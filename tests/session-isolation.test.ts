@@ -311,9 +311,11 @@ describe('conversation links',()=>{
       try{
         await tab.api.loadInitial();await flushUi();
         expect(tab.api.state.active.id).toBe('linked-thread');
+        expect(tab.document.title).toBe('Paged chat · Codex WebUI');
         expect(tab.calls.find(call=>call.method==='thread/read').params.threadId).toBe('linked-thread');
         expect(tab.calls.some(call=>call.method==='thread/read'&&call.params.threadId==='other-tab-thread')).toBe(false);
         await tab.api.openThread('switched-thread');
+        expect(tab.document.title).toBe('Paged chat · Codex WebUI');
         expect(new URL(tab.dom.window.location.href).searchParams.get('thread')).toBe('switched-thread');
         // Reconnection/refresh must prefer this tab's URL even if a different
         // tab has since changed the shared localStorage preference.
@@ -323,6 +325,7 @@ describe('conversation links',()=>{
         tab.api.startNewTask();
         const url=new URL(tab.dom.window.location.href);
         expect(url.searchParams.has('thread')).toBe(false);expect(url.searchParams.get('profile')).toBe(profile||null);
+        expect(tab.document.title).toBe('Codex WebUI');
       }finally{tab.dom.window.close()}
     },30000);
   }
@@ -1053,6 +1056,7 @@ describe('sidebar rename editing',()=>{
         expect([input.selectionStart,input.selectionEnd,input.selectionDirection]).toEqual([2,4,'backward']);
       }
       tab.emit({type:'codex/notification',payload:{method:'thread/name/updated',params:{threadId:'editing',threadName:'Automatically generated title'}}});flushFrames();
+      expect(tab.document.title).toBe('Automatically generated title · Codex WebUI');
       expect(tab.document.querySelector('.thread-rename-input')).toBe(input);expect(input.value).toBe('已经输入的名称');
       expect([input.selectionStart,input.selectionEnd,input.selectionDirection]).toEqual([2,4,'backward']);
       tab.emit({type:'codex/notification',payload:{method:'thread/name/updated',params:{threadId:'background',threadName:'Background renamed'}}});flushFrames();
@@ -1090,6 +1094,7 @@ describe('sidebar rename editing',()=>{
       const saved=tab.calls.findLast(call=>call.method==='thread/name/set');expect(saved.params).toEqual({threadId:'editing',name:'New name'});
       release(rpcReply(saved,{}));await flushUi();flushFrames();
       expect(tab.document.querySelector('.thread-rename-input')).toBeNull();expect(tab.document.querySelector('.thread-name').textContent).toBe('New name');
+      expect(tab.document.title).toBe('New name · Codex WebUI');
       beginRename(tab);
       tab.emit({type:'codex/notification',payload:{method:'thread/deleted',params:{threadId:'editing'}}});
       expect(tab.document.querySelector('.thread-rename-input')).toBeNull();expect(tab.document.querySelector('[data-id="editing"]')).toBeNull();

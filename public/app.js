@@ -17,6 +17,7 @@ import { browserSandboxFor, normalizeBrowserUrl } from './browser-panel.js';
 import { THREAD_NOT_FOUND, bridgeErrorCode, createBridgeError, threadInputErrorMessage } from './bridge-errors.js';
 import { normalizeCodexProfile, profileStorageKey, withCodexProfile, withCodexThread } from '../profile-routing.js';
 import { createConversationPresentation } from './conversation/presentation.js';
+import { isTurnOpeningMessage, UNSAFE_MESSAGE_EDIT } from './conversation/edit-policy.js';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { createTerminalConnection } from './terminal-connection.js';
@@ -111,7 +112,7 @@ const icons = {
   tool:codexIcon('wrench'),
   check:codexIcon('check'),
 };
-const {renderUserMessageActions, renderAssistantMessageActions, createActivityGroup, addActivity, syncWorkedForDivider, turnDurationMs, syncMessageActionAvailability, setApprovalWaiting, updateActivitySummary}=createConversationPresentation({state, $, t, profileStorage, shortPath, imageCwd, activeTurnId, submitEditedUserMessage, restoreSubmittedInput, discardSubmittedInput, forkConversationAt, toast, icons, reviewLineHtml, escapeHtml});
+const {renderUserMessageActions, renderAssistantMessageActions, createActivityGroup, addActivity, syncWorkedForDivider, turnDurationMs, syncMessageActionAvailability, setApprovalWaiting, updateActivitySummary}=createConversationPresentation({state, $, t, profileStorage, shortPath, imageCwd, activeTurnId, canEditUserMessage, submitEditedUserMessage, restoreSubmittedInput, discardSubmittedInput, forkConversationAt, toast, icons, reviewLineHtml, escapeHtml});
 const conversationView=createConversationView({
   root:$('#conversation'),caches:state,cwd:imageCwd,translate:t,userActions:renderUserMessageActions,
   assistantActions:renderAssistantMessageActions,createActivity:createActivityGroup,paintActivity:addActivity,
@@ -763,18 +764,30 @@ async function forkConversationAt(turnId,button){
   try{const result=await rpc('thread/fork',{threadId,lastTurnId:turnId,excludeTurns:true,deferGoalContinuation:true}),thread=result.thread;if(!await openThread(thread.id,thread))throw new Error(t('Could not fork this conversation'));prependThread({...thread,...state.active});toast(t('Fork created'))}
   catch(error){if(!error?.silentTransportSwitch)toast(error?.message||t('Could not fork this conversation'),4200);if(button.isConnected){button.disabled=false;button.removeAttribute('aria-busy')}}
 }
-async function revertEditedThread(threadId,turnId,isCurrent){
+function canEditUserMessage(node){
+  const {turnId,itemId}=node.dataset;
+  const model=conversationStore.state.turns.get(turnId),entities=conversationStore.state.entities;
+  // Avoid projecting a potentially huge turn for every action button on each
+  // streamed update. Synthetic progress is not a persisted history boundary.
+  const firstKey=model?.order.find(key=>!entities.get(key)?.data.synthetic),first=entities.get(firstKey)?.data;
+  if(!node.isConnected||!isTurnOpeningMessage({items:first?[first]:[]},itemId))return false;
+  const entity=conversationStore.lookup(turnId,itemId);
+  return ![...conversationStore.state.submissions.values()].some(record=>record.key===entity?.key&&record.kind==='steer');
+}
+async function revertEditedThread(threadId,turnId,itemId,isCurrent,assertEditable){
   const resume=async()=>{await resumeActiveThread();if(!isCurrent())throw transportSwitchError()};
+  const revert=()=>{assertEditable();return rpc('thread/revert',{threadId,beforeTurnId:turnId,beforeUserMessageId:itemId})};
   const needsResume=state.active?.canAcceptDirectInput!==true;
+  assertEditable();
   if(needsResume)await resume();
-  try{return await rpc('thread/revert',{threadId,beforeTurnId:turnId})}
+  try{return await revert()}
   catch(error){
     // A service restart can invalidate a capability cached by the open tab.
     // Retry only a missing runtime, once, after a metadata-only resume.
     if(needsResume||bridgeErrorCode(error)!==THREAD_NOT_FOUND||!isCurrent())throw error;
   }
   await resume();
-  return rpc('thread/revert',{threadId,beforeTurnId:turnId});
+  return revert();
 }
 function restoreSubmittedInput(clientId){
   const record=conversationStore.state.submissions.get(clientId),prompt=$('#prompt');
@@ -789,14 +802,19 @@ function discardSubmittedInput(clientId){
   if(!activeTurnId())ingestConversation({type:'discardSubmission',clientUserMessageId:clientId});
 }
 async function submitEditedUserMessage(turn,text){
-  const threadId=state.active?.id,turnId=turn.dataset.turnId,form=turn.querySelector('.user-message-editor');
+  const threadId=state.active?.id,turnId=turn.dataset.turnId,itemId=turn.dataset.itemId,form=turn.querySelector('.user-message-editor');
   if(!threadId||!turnId||!text||activeTurnId()||form?.getAttribute('aria-busy')==='true')return;
+  if(!canEditUserMessage(turn)){toast(t(UNSAFE_MESSAGE_EDIT),5200);return}
   const requestId=conversationRequestGate.next();
   form?.setAttribute('aria-busy','true');for(const button of form?.querySelectorAll('button')||[])button.disabled=true;
   const textarea=form?.querySelector('textarea');if(textarea)textarea.disabled=true;
   try{
     const isCurrent=()=>state.active?.id===threadId&&conversationRequestGate.isCurrent(requestId);
-    const result=await revertEditedThread(threadId,turnId,isCurrent);
+    const assertEditable=()=>{
+      if(!isCurrent())throw transportSwitchError();
+      if(activeTurnId()||!canEditUserMessage(turn)||turn.dataset.itemId!==itemId)throw new Error(t(UNSAFE_MESSAGE_EDIT));
+    };
+    const result=await revertEditedThread(threadId,turnId,itemId,isCurrent,assertEditable);
     if(!isCurrent())return;
     const history=createConversationHistory(threadId,result.turnsBackwardsCursor);history.metadataLoaded=true;
     const branch=conversationStore.state.order,index=branch.indexOf(turnId);
@@ -809,7 +827,7 @@ async function submitEditedUserMessage(turn,text){
     if(state.active?.id!==threadId||!conversationRequestGate.isCurrent(requestId))return;
     if(turn.isConnected){form?.removeAttribute('aria-busy');for(const button of form?.querySelectorAll('button')||[])button.disabled=false;if(textarea)textarea.disabled=false}
     else{const prompt=$('#prompt');prompt.value=text;resizePrompt()}
-    if(!error?.silentTransportSwitch)toast(error?.message||t('Could not edit this message'),4200);
+    if(!error?.silentTransportSwitch)toast(t(error?.message||'Could not edit this message'),4200);
   }
 }
 

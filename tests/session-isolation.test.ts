@@ -1025,6 +1025,70 @@ function sendEditedMessage(tab:any,turnId:string,text:string){
   return {turn,form};
 }
 
+describe('safe user message editing',()=>{
+  for(const transport of ['ws','sse']){
+    test(`${transport} disables editing interjections after completion, failure, interruption and refresh`,async()=>{
+      const turn={...historyTurn(0),items:[
+        ...historyTurn(0).items,
+        {id:'steered-input',type:'userMessage',content:[{type:'text',text:'Correct this interjection'}]},
+        {id:'after-steer',type:'agentMessage',text:'Output after steering'},
+      ]};
+      const tab=await createTab(transport,'safe-edit',payload=>payload.method==='thread/turns/list'?rpcReply(payload,{data:[turn],nextCursor:null}):historyRpcResult(payload));
+      try{
+        for(const adjacentInputs of [true,false])for(const status of ['interrupted','completed','failed']){
+          tab.api.startNewTask();tab.api.state.active={id:'safe-edit',cwd:'/tmp/shared-project',turns:[],canAcceptDirectInput:true};
+          const items=adjacentInputs?[turn.items[0],turn.items[2],turn.items[1],turn.items[3]]:turn.items;
+          tab.api.syncTurnSnapshot({...turn,status,items});
+          const original=tab.document.querySelector('[data-item-id="user-0"] [data-edit-message]');
+          const blocked=tab.document.querySelector('[data-item-id="steered-input"] [data-edit-message]');
+          expect(original.disabled).toBe(false);expect(blocked.disabled).toBe(true);expect(blocked.title).toContain('opening message');
+          // Even a direct invocation of a stale handler must not open an editor.
+          blocked.onclick();expect(tab.document.querySelector('.user-message-editor')).toBeNull();
+          tab.api.syncTurnSnapshot({...turn,status,items:[]});expect(blocked.disabled).toBe(true);
+        }
+        await tab.api.openThread('safe-edit');
+        expect(tab.document.querySelector('[data-item-id="steered-input"] [data-edit-message]').disabled).toBe(true);
+        expect(tab.document.querySelector('#conversation').textContent).toContain('Answer 0');
+        expect(tab.calls.some(call=>['thread/revert','thread/resume','turn/start','turn/interrupt'].includes(call.method))).toBe(false);
+      }finally{tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} rechecks an open editor when older history reveals that its message was an interjection`,async()=>{
+      const interjection={id:'steer',type:'userMessage',content:[{type:'text',text:'Initially only this partial input is known'}]};
+      const tab=await createTab(transport,'partial-edit',historyRpcResult);
+      try{
+        tab.api.syncTurnSnapshot({id:'history-0',status:'interrupted',items:[interjection]});
+        const bubble=tab.document.querySelector('[data-item-id="steer"]');bubble.querySelector('[data-edit-message]').click();
+        const form=bubble.querySelector('form');expect(form).not.toBeNull();form.querySelector('textarea').value='Keep this correction';
+        tab.api.conversationStore.dispatch({type:'history',source:'history',coverage:'full',turns:[{...historyTurn(0),status:'interrupted',items:[...historyTurn(0).items,interjection]}]});
+        expect(bubble.querySelector('[data-edit-message]').disabled).toBe(true);
+        form.dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));await flushUi();
+        expect(form.querySelector('textarea').value).toBe('Keep this correction');
+        expect(tab.document.querySelector('#toast').textContent).toContain('opening message');
+        expect(tab.document.querySelector('#conversation').textContent).toContain('Answer 0');
+        expect(tab.calls.some(call=>['thread/revert','thread/resume','turn/start'].includes(call.method))).toBe(false);
+      }finally{tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} rechecks edit safety after an asynchronous resume before sending any revert`,async()=>{
+      let releaseResume!:(value:any)=>void;
+      const gate=new Promise<any>(resolve=>{releaseResume=resolve});
+      const tab=await createTab(transport,'resuming-edit',payload=>payload.method==='thread/resume'?gate.then(result=>rpcReply(payload,result)):historyRpcResult(payload));
+      try{
+        const interjection={id:'user-0',type:'userMessage',content:[{type:'text',text:'Partial input'}]};
+        tab.api.syncTurnSnapshot({id:'history-0',status:'interrupted',items:[interjection]});tab.api.state.active.canAcceptDirectInput=false;
+        const {form}=sendEditedMessage(tab,'history-0','Do not delete earlier work');await flushUi();
+        expect(tab.calls.map(call=>call.method)).toEqual(['thread/resume']);
+        tab.api.conversationStore.dispatch({type:'history',source:'history',coverage:'full',turns:[{id:'history-0',status:'interrupted',items:[{id:'actual-opening',type:'userMessage',content:[{type:'text',text:'Real opening'}]},{id:'earlier-output',type:'agentMessage',text:'Important previous work'},interjection]}]});
+        releaseResume({thread:{id:'resuming-edit',cwd:'/tmp/shared-project',canAcceptDirectInput:true,turns:[]}});await flushUi();
+        expect(tab.calls.some(call=>['thread/revert','turn/start'].includes(call.method))).toBe(false);
+        expect(form.querySelector('textarea').disabled).toBe(false);expect(form.querySelector('textarea').value).toBe('Do not delete earlier work');
+        expect(tab.document.querySelector('#conversation').textContent).toContain('Important previous work');
+      }finally{releaseResume?.({thread:{id:'resuming-edit'}});tab.dom.window.close()}
+    },30000);
+  }
+});
+
 describe('sidebar rename editing',()=>{
   function beginRename(tab:any){
     const frames:Array<()=>void>=[];
@@ -1352,7 +1416,7 @@ describe('conversation history pagination',()=>{
       try{
         for(let i=0;i<55;i++)tab.api.syncTurnSnapshot(historyTurn(i));
         sendEditedMessage(tab,'history-53','Replacement question.');await flushUi();
-        expect(tab.calls.find(call=>call.method==='thread/revert').params).toEqual({threadId:'edit-thread',beforeTurnId:'history-53'});
+        expect(tab.calls.find(call=>call.method==='thread/revert').params).toEqual({threadId:'edit-thread',beforeTurnId:'history-53',beforeUserMessageId:'user-53'});
         expect(tab.calls.find(call=>call.method==='thread/turns/list').params).toEqual({threadId:'edit-thread',cursor:'retained-prefix',limit:50,sortDirection:'desc',itemsView:'full'});
         expect(tab.calls.find(call=>call.method==='turn/start').params.input).toEqual([{type:'text',text:'Replacement question.'}]);
         expect(tab.document.querySelector('#conversation').textContent).not.toContain('Question 53');

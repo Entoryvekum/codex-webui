@@ -21,6 +21,52 @@ function threadActionRuntime() {
 }
 
 describe("Codex thread actions", () => {
+  test("old or ambiguous edit requests never reach native revert", async () => {
+    const runtime = threadActionRuntime(), calls: string[] = [];
+    (runtime as any).request = async (method: string) => { calls.push(method); throw new Error('No native request expected') };
+    for (const extra of [{}, { beforeUserMessageId: '' }, { beforeUserMessageId: 42 }]) {
+      const reply = await runtime.dispatchBrowserMessage({ type: 'rpc', id: 1, method: 'thread/revert', params: { threadId: 'own-thread', beforeTurnId: 'turn', ...extra } });
+      expect(reply.type).toBe('rpc/error');expect(reply.error).toContain('Reload the page');
+    }
+    expect(calls).toEqual([]);
+  });
+
+  test("edit validation rejects interjections, stale identities, missing history and active threads without reverting", async () => {
+    for (const scenario of ['interjection', 'stale', 'missing', 'wrong-turn', 'output-first', 'active', 'unknown-status', 'read-failed']) {
+      const runtime = threadActionRuntime(), calls: any[] = [];
+      (runtime as any).request = async (method: string, params: any) => {
+        calls.push({method,params});
+        if (method === 'thread/read') return { thread: { id: 'own-thread', modelProvider: 'bifrost', status: { type: scenario === 'active' ? 'active' : scenario === 'unknown-status' ? 'unknown' : 'idle' } } };
+        if (method === 'thread/items/list') {
+          if (scenario === 'read-failed') throw new Error('History unavailable');
+          return { data: scenario === 'missing' ? [] : [{ turnId: scenario === 'wrong-turn' ? 'another-turn' : 'turn', item: { id: scenario === 'stale' ? 'new-opening' : 'opening', type: scenario === 'output-first' ? 'agentMessage' : 'userMessage' } }] };
+        }
+        throw new Error('Destructive request must not be called');
+      };
+      const reply = await runtime.dispatchBrowserMessage({ type: 'rpc', id: 1, method: 'thread/revert', params: { threadId: 'own-thread', beforeTurnId: 'turn', beforeUserMessageId: scenario === 'interjection' ? 'steered-user' : 'opening' } });
+      expect(reply.type, scenario).toBe('rpc/error');
+      expect(calls.some(call => ['thread/revert','thread/resume','turn/start','turn/interrupt'].includes(call.method)), scenario).toBe(false);
+      if (['active','unknown-status'].includes(scenario)) expect(calls.map(call => call.method)).toEqual(['thread/read']);
+    }
+  });
+
+  test("editing an opening message verifies a bounded native page and forwards only native revert parameters", async () => {
+    const runtime = threadActionRuntime(), calls: any[] = [];
+    (runtime as any).request = async (method: string, params: any) => {
+      calls.push({method,params});
+      if (method === 'thread/read') return { thread: { id: 'own-thread', modelProvider: 'bifrost', status: { type: 'idle' } } };
+      if (method === 'thread/items/list') return { data: [{ turnId: 'turn', item: { id: 'opening', type: 'userMessage', content: [{ type: 'text', text: 'Original question' }] } }], nextCursor: 'lots-more-items' };
+      return {};
+    };
+    const reply = await runtime.dispatchBrowserMessage({ type: 'rpc', id: 1, method: 'thread/revert', params: { threadId: 'own-thread', beforeTurnId: 'turn', beforeUserMessageId: 'opening', ignored: true } });
+    expect(reply.type).toBe('rpc/result');
+    expect(calls).toEqual([
+      { method: 'thread/read', params: { threadId: 'own-thread', includeTurns: false } },
+      { method: 'thread/items/list', params: { threadId: 'own-thread', turnId: 'turn', limit: 1, sortDirection: 'asc' } },
+      { method: 'thread/revert', params: { threadId: 'own-thread', beforeTurnId: 'turn' } },
+    ]);
+  });
+
   test("lists activity without opening, resuming, or reading conversation bodies", async () => {
     const runtime = threadActionRuntime(), internal = runtime as any, calls: string[] = [];
     internal.request = async (method: string, params: any) => {

@@ -11,6 +11,7 @@ import { LiveSessionStore } from "./live-session-service.js";
 import { SessionActivityReader } from "./session-activity-service.js";
 import { createAccountIdentityLoader, resolveAccountIdentity, type AccountIdentity } from "./profile-service.js";
 import { normalizeApprovalModel, type ApprovalModelRouter } from "./approval-model-router.js";
+import { isTurnOpeningMessage, UNSAFE_MESSAGE_EDIT } from "./public/conversation/edit-policy.js";
 
 type PendingRequest = {
   resolve: (value: any) => void;
@@ -206,6 +207,7 @@ export class CodexRuntime {
         if (["thread/resume", "thread/fork", "thread/revert", "thread/name/set", "thread/delete", "thread/queue/add", "thread/queue/list", "thread/queue/start", "thread/turns/list", "turn/start", "turn/steer", "turn/interrupt", "host/thread/live"].includes(method)) {
           await this.assertThreadProvider(params.threadId);
         }
+        if (method === "thread/revert") params = await this.validateMessageEdit(params);
         if (method === "thread/name/set") {
           const name = typeof params.name === "string" ? params.name.trim() : "";
           if (!name || name.length > 110) throw new Error("Thread name must be between 1 and 110 characters");
@@ -271,6 +273,28 @@ export class CodexRuntime {
   async handleClient(client: WebSocket, message: any) {
     try { client.send(JSON.stringify(await this.dispatchBrowserMessage(message))); }
     catch (error) { client.send(JSON.stringify(rpcErrorPayload(message?.id, error))); }
+  }
+
+  private async validateMessageEdit(params: any) {
+    const { threadId, beforeTurnId, beforeUserMessageId } = params;
+    // Old tabs only identify a turn, which cannot distinguish its opening
+    // input from an interjection. Never pass that ambiguous revert through.
+    if (typeof beforeTurnId !== "string" || !beforeTurnId || typeof beforeUserMessageId !== "string" || !beforeUserMessageId) {
+      throw new Error("Reload the page before editing this message.");
+    }
+    const metadata = await this.request("thread/read", { threadId, includeTurns: false });
+    this.assertResultProvider(metadata);
+    if (!["idle", "notLoaded"].includes(metadata.thread?.status?.type)) {
+      throw new Error("Cannot edit messages while this conversation is running.");
+    }
+    // Ask native history for just the first item in the exact visible turn;
+    // this stays bounded even for very long conversations and stale pages.
+    const page = await this.request("thread/items/list", { threadId, turnId: beforeTurnId, limit: 1, sortDirection: "asc" });
+    const first = page.data?.[0];
+    if (first?.turnId !== beforeTurnId || !isTurnOpeningMessage({ items: [first?.item] }, beforeUserMessageId)) {
+      throw new Error(UNSAFE_MESSAGE_EDIT);
+    }
+    return { threadId, beforeTurnId };
   }
 
   private logPrefix() {

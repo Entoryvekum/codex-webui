@@ -192,6 +192,8 @@ Object.assign(ZH_CN, {
   "Changes reverted": "更改已撤销",
   "Changes reapplied": "更改已重新应用",
   "This task is currently running in another Codex app or CLI. Close it there, then try again.": "此任务正在另一个 Codex 应用或 CLI 中运行。请先在那里关闭或结束任务，然后重试。",
+  "This conversation is open in another Codex app or CLI. Close it there to enable input here.": "此会话已在其他 Codex 应用或 CLI 中打开，关闭后可在此输入。",
+  "Checking conversation access…": "正在检查会话占用…",
   "This task could not be found. Refresh the task list and try again.": "找不到此任务。请刷新任务列表后重试。",
 });
 

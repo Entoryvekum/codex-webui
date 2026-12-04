@@ -1,12 +1,14 @@
 import { historyEvent, notificationEvent, snapshotEvent, TERMINAL } from './events.js';
 
-export function createConversationController({ store, rpc, clock = globalThis, onError = () => {}, onPoll = () => {}, onContextUsage = () => {}, canPoll = () => true, pollDelay = delay => delay, trace = () => {} }) {
+export function createConversationController({ store, rpc, clock = globalThis, onError = () => {}, onPoll = () => {}, onContextUsage = () => {}, onInputStatus = () => {}, canPoll = () => true, pollDelay = delay => delay, trace = () => {} }) {
   let pollTimer = null, pollInFlight = null;
   let lastReconciliation = '';
   let liveCursor = null;
+  let requestSerial = 0, inputStatusSerial = 0;
   const stale = () => Object.assign(new Error('Conversation changed'), { staleConversation: true, silentTransportSwitch: true });
 
   async function request(method, params, fence = store.readFence()) {
+    const serial = ++requestSerial;
     const event = { type: 'request', method, threadId: params.threadId, ...fence };
     trace({ ...event, stage: 'started' });
     try {
@@ -15,6 +17,11 @@ export function createConversationController({ store, rpc, clock = globalThis, o
       if (result?.contextUsage) {
         try { onContextUsage(result.contextUsage, fence) }
         catch { trace({ ...event, stage: 'ignored' }, 'context-usage') }
+      }
+      if (result?.inputStatus && serial > inputStatusSerial) {
+        inputStatusSerial = serial;
+        try { onInputStatus(result.inputStatus, fence) }
+        catch { trace({ ...event, stage: 'ignored' }, 'ownership') }
       }
       trace({ ...event, stage: 'completed' }); return { result, fence };
     } catch (error) { if (!error.staleConversation) trace({ ...event, stage: 'failed' }, 'request-failed'); throw error }

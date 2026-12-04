@@ -14,7 +14,7 @@ import { codexInterfaceMark } from './codex-brand.js';
 import { createDomI18n, createI18n } from './i18n.js';
 import { createReviewPreferences, parseUnifiedDiff, splitDiffHunk, unifiedDiffFromFileChanges } from './codex-surfaces.js';
 import { browserSandboxFor, normalizeBrowserUrl } from './browser-panel.js';
-import { THREAD_NOT_FOUND, bridgeErrorCode, createBridgeError, threadInputErrorMessage } from './bridge-errors.js';
+import { THREAD_NOT_FOUND, THREAD_INPUT_LOCKED_MESSAGE, bridgeErrorCode, createBridgeError, threadInputErrorMessage } from './bridge-errors.js';
 import { normalizeCodexProfile, profileStorageKey, withCodexProfile, withCodexThread } from '../profile-routing.js';
 import { createConversationPresentation } from './conversation/presentation.js';
 import { isTurnOpeningMessage, UNSAFE_MESSAGE_EDIT } from './conversation/edit-policy.js';
@@ -58,6 +58,7 @@ const profileStorage={
 };
 const modelSettings=createModelSettings(profileStorage);
 let preferredPermissionMode=profileStorage.getItem('codex-webui-permission-mode')||'default';
+let threadInputStatus=null;
 const state = { ws:null, events:null, transport:'connecting', wsFallbackTimer:null, rpcId:1, pending:new Map(), threads:[], active:null, speed:profileStorage.getItem('codex-webui-speed')||'default', fastModeEnabled:true, models:[], selectedModel:'', approvalModels:[], approvalModel:profileStorage.getItem('codex-webui-approval-model')||'', workspaceContext:null, projectless:false, composerMode:'local', planMode:false, permissionMode:preferredPermissionMode, permissionProfiles:[], permissionVisibility:{autoReview:profileStorage.getItem('codex-webui-permission-auto-review')==='true',fullAccess:profileStorage.getItem('codex-webui-permission-full-access')!=='false'}, goalMode:false, backgroundAgentsVisible:false, cloudStartingState:null, placeholderText:null, composerMentions:[], history:null, tokenUsage:new Map(), items:new Map(), turns:new Map(), activities:new Map(), activityItems:new Map(), sideTasks:new Map(), dividers:new Map(), changes:new Map(), requestCards:new Map(), pendingServerRequests:new Map(), motion:new Map(), turnDiffs:new Map(), activeReview:null, account:null, accountUsage:null, connected:false, everConnected:false, recovering:false, followConversationOutput:true, config:{home:'',defaultCwd:'',profile:codexProfile} };
 const conversationDiagnostics=createConversationDiagnostics();
 const threadActivities=createThreadActivityTracker();
@@ -70,6 +71,7 @@ const conversationController=createConversationController({
   canPoll:()=>Boolean(state.active)&&(!state.history||state.history.initialized),
   pollDelay:delay=>document.visibilityState==='hidden'?Math.max(delay,6000):delay,
   onContextUsage:receiveContextUsage,
+  onInputStatus:receiveThreadInputStatus,
   onPoll:turn=>{renderPendingServerRequests();if(turn&&turn.status!=='inProgress')void startNextQueuedSubmission()},
 });
 let folderBrowse={path:'~',parent:null,selected:null};
@@ -431,7 +433,7 @@ async function loadFolders(path=folderBrowse.path){const list=$('#folderList');l
 function openFolderPicker(){const dialog=$('#folderDialog');folderBrowse.selected=null;dialog.showModal();loadFolders(state.projectless?(state.config.defaultCwd||'~/projects'):($('#projectPath').textContent||'~/projects'));$('#projectlessOption').classList.toggle('selected',state.projectless)}
 async function syncWorkspaceContext(path){const requestId=workspaceContextRequestGate.next();try{const response=await fetch(`/api/workspace/context?cwd=${encodeURIComponent(path)}`,{cache:'no-store'}),context=await response.json();if(!response.ok)throw new Error(context.error||'Workspace context unavailable');if(!workspaceContextRequestGate.isCurrent(requestId)||state.projectless)return;state.workspaceContext=context;if(!state.active)showEmpty()}catch{if(workspaceContextRequestGate.isCurrent(requestId)&&!state.projectless){state.workspaceContext={cwd:path,project:path.split('/').filter(Boolean).at(-1)||path,environment:'Local',branch:'No branch'};if(!state.active)showEmpty()}}}
 function syncProjectControl(){const button=$('#composerProjectButton'),label=$('#composerProjectLabel');button.hidden=Boolean(state.active);label.textContent=state.projectless?'Tasks':($('#projectName').textContent||'Project')}
-function refreshComposerPlaceholder(){const followUpType=state.active?(state.active.source==='cloud'?'cloud':'local'):undefined;$('#prompt').placeholder=resolveComposerPlaceholder({followUpType,composerMode:state.composerMode,cloudStartingState:state.cloudStartingState,isBackgroundSubagentsPanelVisible:state.backgroundAgentsVisible,isGoalModeActive:state.goalMode,isPlanModeActive:state.planMode,placeholderText:state.placeholderText,isHome:!state.active})}
+function refreshComposerPlaceholder(){if(composerInputLocked()){$('#prompt').placeholder=t(threadInputStatus.checking?'Checking conversation access…':THREAD_INPUT_LOCKED_MESSAGE);return}const followUpType=state.active?(state.active.source==='cloud'?'cloud':'local'):undefined;$('#prompt').placeholder=resolveComposerPlaceholder({followUpType,composerMode:state.composerMode,cloudStartingState:state.cloudStartingState,isBackgroundSubagentsPanelVisible:state.backgroundAgentsVisible,isGoalModeActive:state.goalMode,isPlanModeActive:state.planMode,placeholderText:state.placeholderText,isHome:!state.active})}
 function setWorkspace(path){const name=path.split('/').filter(Boolean).at(-1)||path,resolved=path.replace(/^~/,state.config.home);workspaceContextRequestGate.next();state.projectless=false;state.workspaceContext={cwd:resolved,project:name,environment:'Local',branch:null};$('#projectPath').textContent=shortPath(path);$('#projectName').textContent=name;profileStorage.setItem('codex-webui-project',path);syncProjectControl();if(!state.active)showEmpty();if(!$('#summaryPanel').hidden)syncSummaryPanel();syncWorkspaceContext(resolved);if(state.connected)loadPermissionProfiles();syncFilesPanel()}
 function setProjectless(){workspaceContextRequestGate.next();state.projectless=true;state.workspaceContext=null;$('#projectPath').textContent='~';$('#projectName').textContent=t('Tasks');profileStorage.setItem('codex-webui-project','~');syncProjectControl();if(!state.active){$('#threadPath').textContent='';showEmpty()}if(!$('#summaryPanel').hidden)syncSummaryPanel();if(state.connected)loadPermissionProfiles();syncFilesPanel()}
 function resetReviewState(){state.turnDiffs.clear();state.activeReview=null;reviewPatchState='undo';$('#reviewTab').hidden=true;if(!$('#reviewPanelContent').hidden)setSidePanelView('launcher','New tab');renderChanges()}
@@ -550,12 +552,14 @@ function createConversationHistory(threadId,initialCursor=null){
 }
 function activateConversation(thread,history,retiredTurnIds=[]){
   resetActiveThreadSync();conversationStore.reset({threadId:thread.id,profile:codexProfile,retiredTurnIds});state.active={...thread,turns:[]};state.history=history;
+  threadInputStatus={threadId:thread.id,locked:true,checking:true};
   modelSettings.remember(thread);renderModels();
   if(retiredTurnIds.length){state.tokenUsage.delete(thread.id);contextUsageMetadata.set(thread.id,{invalidBefore:Date.now()})}
   rememberActiveThread(thread.id);syncActiveThreadRoute(thread.id);state.composerMentions=[];state.followConversationOutput=true;conversationLastScrollTop=0;
   clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();
   renderContextTray();renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML='';renderPendingServerRequests();
   state.active.turns=conversationStore.turns();conversationView.render(conversationStore);
+  syncComposerSubmitState();
 }
 function conversationPageParams(threadId,cursor=null){
   return {threadId,limit:DEFAULT_TURN_PAGE_SIZE,sortDirection:'desc',itemsView:'full',...(cursor?{cursor}:{})};
@@ -657,10 +661,11 @@ async function openThread(id,fallbackSummary=null){
     if(deferred){
       const page=await rpc('thread/turns/list',conversationPageParams(id));
       if(!conversationRequestGate.isCurrent(requestId))return false;
-      activateConversation({...summary,...result.thread},history);applyConversationPage(history,page,true);receiveContextUsage(page.contextUsage);renderConversationHistoryControl();renderPendingServerRequests();
+      activateConversation({...summary,...result.thread},history);receiveThreadInputStatus(result.inputStatus||{threadId:id,locked:false});if(page.inputStatus)receiveThreadInputStatus(page.inputStatus);applyConversationPage(history,page,true);receiveContextUsage(page.contextUsage);renderConversationHistoryControl();renderPendingServerRequests();
       if(!$('#conversation').children.length)showEmpty();scrollOpenedThreadToBottom();scheduleActiveThreadSync(0);void syncThreadQueue(id);return true;
     }
     state.active={...state.active,...result.thread,turns:state.active.turns};renderHeader();renderModels();
+    receiveThreadInputStatus(result.inputStatus||{threadId:id,locked:false});
     history.loading=false;
     return await loadConversationPage(history,true);
   }catch(error){
@@ -777,6 +782,7 @@ async function forkConversationAt(turnId,button){
   catch(error){if(!error?.silentTransportSwitch)toast(error?.message||t('Could not fork this conversation'),4200);if(button.isConnected){button.disabled=false;button.removeAttribute('aria-busy')}}
 }
 function canEditUserMessage(node){
+  if(composerInputLocked())return false;
   const {turnId,itemId}=node.dataset;
   const model=conversationStore.state.turns.get(turnId),entities=conversationStore.state.entities;
   // Avoid projecting a potentially huge turn for every action button on each
@@ -814,6 +820,7 @@ function discardSubmittedInput(clientId){
   if(!activeTurnId())ingestConversation({type:'discardSubmission',clientUserMessageId:clientId});
 }
 async function submitEditedUserMessage(turn,text){
+  if(composerInputLocked())return;
   const threadId=state.active?.id,turnId=turn.dataset.turnId,itemId=turn.dataset.itemId,form=turn.querySelector('.user-message-editor');
   if(!threadId||!turnId||!text||activeTurnId()||form?.getAttribute('aria-busy')==='true')return;
   if(!canEditUserMessage(turn)){toast(t(UNSAFE_MESSAGE_EDIT),5200);return}
@@ -851,7 +858,7 @@ async function syncThreadQueue(threadId=state.active?.id){
 function nextQueuedMessage(){return conversationStore.nextQueued()}
 function queueStartNeedsResume(error){return /resume the thread before starting a queued message/i.test(error?.message||'')}
 async function startNextQueuedSubmission(){
-  const threadId=state.active?.id;if(!threadId||activeTurnId()||queueStartInFlight)return;
+  const threadId=state.active?.id;if(!threadId||composerInputLocked()||activeTurnId()||queueStartInFlight)return;
   const record=nextQueuedMessage();if(!record)return;
   const context=conversationStore.context(),request={threadId,clientUserMessageId:record.clientUserMessageId};queueStartInFlight=request;
   ingestConversation({type:'delivery',clientUserMessageId:record.clientUserMessageId,status:'starting',context});
@@ -879,6 +886,7 @@ async function steerActiveTurn({threadId,turnId,input,clientUserMessageId}){
 }
 
 async function interruptActiveTurn(){
+  if(composerInputLocked())return;
   const threadId=state.active?.id,turnId=activeTurnId();if(!threadId||!turnId)return;
   try{
     await rpc('turn/interrupt',{threadId,turnId});
@@ -888,6 +896,7 @@ async function interruptActiveTurn(){
   finally{if(state.active?.id===threadId)scheduleActiveThreadSync(0)}
 }
 async function submitPrompt(event){
+  if(composerInputLocked()){event.preventDefault();return}
   event.preventDefault();closeComposerAutocomplete();closePermissionMenu();
   const input=$('#prompt'),text=input.value.trim(),turnId=activeTurnId(),immediate=Boolean(event.immediate);
   if(turnId&&!text){await interruptActiveTurn();return}if(!text)return;
@@ -946,7 +955,32 @@ function resetActiveThreadSync(){conversationController.stopPolling()}
 function scheduleActiveThreadSync(delay=ACTIVE_THREAD_SYNC_IDLE_MS){if(state.active){ensureConversationContext();conversationController.schedulePoll(delay)}}
 
 function activeTurnId(){return conversationStore.state.activeTurnId||''}
-function syncComposerSubmitState(){const button=$('#sendButton');if(!button)return;const mode=activeTurnId()?($('#prompt').value.trim()?'queue':'stop'):'send',label=mode==='stop'?'Stop':mode==='queue'?'Queue message':'Send message';button.dataset.submitMode=mode;button.classList.toggle('stop',mode==='stop');button.classList.toggle('queue',mode==='queue');button.innerHTML=codexIcon(mode==='stop'?'square':'arrowUp');button.title=mode==='queue'?t('Queue message (Ctrl+Enter to send immediately)'):t(label);button.setAttribute('aria-label',t(label))}
+function composerInputLocked(){return Boolean(state.active&&threadInputStatus?.threadId===state.active.id&&threadInputStatus.locked)}
+function receiveThreadInputStatus(report,fence={}){
+  if(!report||report.threadId!==state.active?.id||fence.context&&!conversationStore.isCurrent(fence.context))return;
+  const current=threadInputStatus?.threadId===report.threadId?threadInputStatus:null;
+  // Incomplete process information cannot unlock a previously confirmed owner.
+  const locked=typeof report.locked==='boolean'?report.locked:Boolean(current?.locked&&!current.checking);
+  if(current&&!current.checking&&current.locked===locked)return;
+  threadInputStatus={threadId:report.threadId,locked,checking:false};
+  if(locked){closeComposerAutocomplete();closeModelMenu();closeApprovalModelMenu();closePermissionMenu()}
+  syncComposerSubmitState();syncMessageActionAvailability();
+}
+function syncComposerSubmitState(){
+  const button=$('#sendButton');if(!button)return;
+  const mode=activeTurnId()?($('#prompt').value.trim()?'queue':'stop'):'send';
+  const label=mode==='stop'?'Stop':mode==='queue'?'Queue message':'Send message';
+  button.dataset.submitMode=mode;
+  button.classList.toggle('stop',mode==='stop');button.classList.toggle('queue',mode==='queue');
+  button.innerHTML=codexIcon(mode==='stop'?'square':'arrowUp');
+  button.title=mode==='queue'?t('Queue message (Ctrl+Enter to send immediately)'):t(label);
+  button.setAttribute('aria-label',t(label));
+  const locked=composerInputLocked(),form=$('#composer');
+  form.classList.toggle('is-locked',locked);form.toggleAttribute('inert',locked);
+  form.setAttribute('aria-disabled',String(locked));
+  $('#prompt').disabled=locked;button.disabled=locked;
+  refreshComposerPlaceholder();
+}
 function syncTurnRuntime(){syncComposerSubmitState();syncMessageActionAvailability()}
 function syncTurnSnapshot(turn,threadId=state.active?.id){
   if(!turn||!threadId||threadId!==state.active?.id)return false;

@@ -73,8 +73,8 @@ export class SessionActivityReader {
     this.readOwners = readOwners; this.now = now; this.maxTailBytes = maxTailBytes;
   }
 
-  async owners() {
-    if (this.#owners && this.now() - this.#ownersAt < 1000) return this.#owners;
+  async owners({ refresh = false } = {}) {
+    if (!refresh && this.#owners && this.now() - this.#ownersAt < 1000) return this.#owners;
     if (!this.#ownersPending) this.#ownersPending = Promise.resolve().then(() => this.readOwners()).catch(() => ({ owners: new Map(), complete: false })).then(result => {
       this.#owners = result; this.#ownersAt = this.now(); return result;
     }).finally(() => { this.#ownersPending = null });

@@ -22,6 +22,53 @@ function threadActionRuntime() {
 }
 
 describe("Codex thread actions", () => {
+  test('unavailable ownership information does not prevent reading empty history', async () => {
+    const runtime = threadActionRuntime(), internal = runtime as any;
+    internal.threadPaths.set('own-thread', '/missing/rollout.jsonl'); internal.threadStatuses.set('own-thread', { type: 'notLoaded' });
+    internal.safeThreadPath = () => { throw new Error('File unavailable') };
+    internal.request = async () => ({ data: [], nextCursor: null });
+    try {
+      const reply = await runtime.dispatchBrowserMessage({ type: 'rpc', id: 1, method: 'thread/turns/list', params: { threadId: 'own-thread' } });
+      expect(reply.type).toBe('rpc/result'); expect(reply.result.inputStatus).toEqual({ threadId: 'own-thread', locked: null });
+    } finally { runtime.dispose() }
+  });
+
+  test('input stays locked for an idle external writer and every input mutation rechecks ownership', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'codex-input-owner-')), path = join(directory, 'rollout.jsonl'); writeFileSync(path, '');
+    const runtime = threadActionRuntime(), internal = runtime as any, calls: string[] = [];
+    let owners = new Map<string, number>(), complete = true, scans = 0;
+    internal.threadPaths.set('own-thread', path); internal.safeThreadPath = () => path; internal.threadStatuses.set('own-thread', { type: 'notLoaded' });
+    internal.sessionActivity = new SessionActivityReader({ now: () => 0, readOwners: async () => { scans++; return { owners, complete } } });
+    internal.request = async (method: string) => {
+      calls.push(method);
+      if (method === 'thread/turns/list') return { data: [], nextCursor: null };
+      if (method === 'thread/resume') return { thread: { id: 'own-thread', modelProvider: 'bifrost', path, status: { type: 'idle' } } };
+      return {};
+    };
+    const read = () => runtime.dispatchBrowserMessage({ type: 'rpc', id: 4, method: 'thread/turns/list', params: { threadId: 'own-thread' } });
+    try {
+      expect((await read()).result.inputStatus).toEqual({ threadId: 'own-thread', locked: false });
+      owners = new Map([[path, 1]]);
+      const before = calls.length;
+      for (const method of ['thread/resume', 'thread/revert', 'thread/queue/add', 'thread/queue/start', 'turn/start', 'turn/steer', 'turn/interrupt']) {
+        const reply = await runtime.dispatchBrowserMessage({ type: 'rpc', id: 5, method, params: { threadId: 'own-thread' } });
+        expect(reply.type).toBe('rpc/error'); expect(reply.code).toBe('thread_active_writer');
+      }
+      expect(calls).toHaveLength(before); expect(scans).toBe(8);
+      expect((await read()).result.inputStatus.locked).toBe(true);
+      owners = new Map(); // Resume must refresh the cached "locked" result too.
+      const resumed = await runtime.dispatchBrowserMessage({ type: 'rpc', id: 6, method: 'thread/resume', params: { threadId: 'own-thread', excludeTurns: true } });
+      expect(resumed.type).toBe('rpc/result'); expect(resumed.result.inputStatus.locked).toBe(false);
+      owners = new Map([[path, 1]]); complete = false;
+      const localScans = scans;
+      expect((await read()).result.inputStatus.locked).toBe(false); expect(scans).toBe(localScans);
+      internal.threadStatuses.set('own-thread', { type: 'notLoaded' });
+      await internal.sessionActivity.owners({ refresh: true }); expect((await read()).result.inputStatus.locked).toBe(true);
+      owners = new Map(); await internal.sessionActivity.owners({ refresh: true });
+      expect((await read()).result.inputStatus.locked).toBeNull();
+    } finally { runtime.dispose(); rmSync(directory, { recursive: true, force: true }) }
+  });
+
   test('only a verified live CLI owner corrects an unloaded runtime\'s inferred interruption', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'codex-external-turn-')), path = join(directory, 'rollout.jsonl');
     const at = Date.parse('2026-12-04T10:01:00Z');

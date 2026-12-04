@@ -5,7 +5,7 @@ import { WebSocket } from "ws";
 import { codexAppServerArgs } from "./profile-routing.js";
 import { ReviewDiffStore } from "./review-state.js";
 import { unifiedDiffFromFileChanges } from "./public/codex-surfaces.js";
-import { rpcErrorPayload } from "./public/bridge-errors.js";
+import { createBridgeError, rpcErrorPayload, THREAD_ACTIVE_WRITER, THREAD_INPUT_LOCKED_MESSAGE } from "./public/bridge-errors.js";
 import { resolveSafeRegularFile, isAllowedBrowserRpcMethod } from "./server-security.js";
 import { LiveSessionStore } from "./live-session-service.js";
 import { SessionActivityReader } from "./session-activity-service.js";
@@ -17,6 +17,8 @@ type PendingRequest = {
   resolve: (value: any) => void;
   reject: (error: Error) => void;
 };
+
+const THREAD_INPUT_METHODS = new Set(['thread/resume', 'thread/revert', 'thread/queue/add', 'thread/queue/start', 'turn/start', 'turn/steer', 'turn/interrupt']);
 
 type CodexRuntimeOptions = {
   defaultCwd: string;
@@ -207,6 +209,9 @@ export class CodexRuntime {
         if (["thread/resume", "thread/fork", "thread/revert", "thread/name/set", "thread/delete", "thread/queue/add", "thread/queue/list", "thread/queue/start", "thread/turns/list", "turn/start", "turn/steer", "turn/interrupt", "host/thread/live"].includes(method)) {
           await this.assertThreadProvider(params.threadId);
         }
+        if (THREAD_INPUT_METHODS.has(method) && (await this.readThreadInputStatus(params.threadId, true)).locked) {
+          throw createBridgeError(THREAD_INPUT_LOCKED_MESSAGE, THREAD_ACTIVE_WRITER);
+        }
         if (method === "thread/revert") params = await this.validateMessageEdit(params);
         if (method === "thread/name/set") {
           const name = typeof params.name === "string" ? params.name.trim() : "";
@@ -246,6 +251,7 @@ export class CodexRuntime {
           }
         }
         if (["thread/read", "thread/resume", "thread/turns/list"].includes(method)) await this.restoreRolloutMetadata(params, result);
+        if (["thread/read", "thread/resume", "thread/turns/list"].includes(method)) result.inputStatus = await this.readThreadInputStatus(result?.thread?.id || params.threadId);
         this.recordReviewDiffsFromRpc(message.method, params, result);
         return { type: "rpc/result", id, result: method === "model/list" ? {...result, fastModeEnabled: this.fastModeEnabled} : result };
       } catch (error) {
@@ -414,6 +420,21 @@ export class CodexRuntime {
       return { id, path, status: this.threadStatuses.get(id) };
     });
     return { data: await this.sessionActivity.read(threads) };
+  }
+
+  private async readThreadInputStatus(threadId: string, refresh = false) {
+    const status = this.threadStatuses.get(threadId)?.type;
+    // A loaded thread belongs to this runtime. For an unloaded one, the writer
+    // may be an idle CLI: ownership, not current execution activity, locks input.
+    if (['active', 'idle'].includes(status)) return { threadId, locked: false };
+    const known = this.threadPaths.get(threadId);
+    if (status !== 'notLoaded' || !known) return { threadId, locked: null };
+    let path: string | null;
+    try { path = this.safeThreadPath(known) }
+    catch { return { threadId, locked: null } }
+    if (!path) return { threadId, locked: null };
+    const snapshot = await this.sessionActivity.owners({ refresh });
+    return { threadId, locked: snapshot.owners.has(path) ? true : snapshot.complete ? false : null };
   }
 
   private safeThreadPath(path: string) {

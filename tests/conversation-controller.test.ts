@@ -18,6 +18,19 @@ test('an old history response cannot enter the same thread after revert', async 
   await expect(pending).rejects.toMatchObject({ staleConversation: true }); expect(store.turns()).toEqual([]);
 });
 
+test('input ownership ignores older responses and responses from a previous context', async () => {
+  const store = createConversationStore({ threadId: 'thread' }), network = controlledRpc(), observed: any[] = [];
+  const controller = createConversationController({ store, rpc: network.rpc, onInputStatus: status => observed.push(status) });
+  const first = controller.request('thread/turns/list', { threadId: 'thread' });
+  const second = controller.request('thread/turns/list', { threadId: 'thread' });
+  network.calls[1].resolve({ inputStatus: { threadId: 'thread', locked: true } }); await second;
+  network.calls[0].resolve({ inputStatus: { threadId: 'thread', locked: false } }); await first;
+  expect(observed).toEqual([{ threadId: 'thread', locked: true }]);
+  const stale = controller.request('thread/turns/list', { threadId: 'thread' }); store.reset({ threadId: 'other' });
+  network.calls[2].resolve({ inputStatus: { threadId: 'thread', locked: false } }); await expect(stale).rejects.toMatchObject({ staleConversation: true });
+  expect(observed).toHaveLength(1);
+});
+
 test('live cursors advance only within their context; empty deltas avoid history redraws',async()=>{
   const {store,network,controller}=setup();
   const turn={id:'cursor-turn',status:'inProgress',items:[{id:'opening',type:'userMessage',content:[{type:'text',text:'Original input'}]},{id:'answer',type:'agentMessage',phase:'commentary',text:'First'}]};

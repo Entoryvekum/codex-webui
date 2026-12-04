@@ -3969,6 +3969,18 @@ body {
   border-radius: 22px;
   overflow: visible;
 }
+.composer.is-locked {
+  background: color-mix(in srgb,var(--app-input) 85%,var(--app-text-tertiary));
+  box-shadow: none;
+  cursor: not-allowed;
+}
+.composer.is-locked textarea {
+  color: var(--app-text-tertiary);
+  cursor: not-allowed;
+}
+.composer.is-locked .composer-footer {
+  opacity: .45;
+}
 .composer-autocomplete {
   position: absolute;
   left: 0;

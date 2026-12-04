@@ -1,5 +1,6 @@
 export const THREAD_ACTIVE_WRITER = "thread_active_writer";
 export const THREAD_NOT_FOUND = "thread_not_found";
+export const THREAD_INPUT_LOCKED_MESSAGE = "This conversation is open in another Codex app or CLI. Close it there to enable input here.";
 
 export function bridgeErrorMessage(value, fallback = "Codex request failed") {
   if (value instanceof Error && value.message) return value.message;

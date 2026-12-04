@@ -55,3 +55,12 @@ and execution evidence belongs to the current owner. Recorded completion,
 loaded runtime status, older turns, stale logs and unknown ownership retain
 their original authority. Opening a conversation uses reads, without resuming
 or taking ownership of the CLI session.
+
+Thread metadata and turn pages carry `inputStatus: { threadId, locked }`.
+For an unloaded runtime, a live writer locks input even when the CLI is idle;
+confirmed absence unlocks it, while unknown ownership cannot clear a known
+lock. The composer preserves its draft, disables input/submission controls,
+and remains separate from readable/streaming history. Ownership updates are
+fenced by conversation generation and request order. Input mutations also
+refresh the ownership check on the bridge before resume, revert, queue writes,
+start, steer or interrupt; they never acquire an external writer's session.

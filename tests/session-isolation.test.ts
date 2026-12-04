@@ -169,6 +169,73 @@ describe('activity output lifetime',()=>{
   },30000);
 });
 
+describe('external conversation input lock',()=>{
+  for(const transport of ['ws','sse']){
+    test(`${transport} preserves drafts and live output while locked, then enables input when the writer exits`,async()=>{
+      let locked:boolean|null=true,status='inProgress';
+      const tab=await createTab(transport,'external-thread',payload=>{
+        const inputStatus={threadId:'external-thread',locked};
+        if(payload.method==='thread/read')return rpcReply(payload,{thread:{id:'external-thread',cwd:'/tmp/shared-project',status:{type:'notLoaded'}},inputStatus});
+        if(payload.method==='thread/turns/list')return rpcReply(payload,{data:[{...historyTurn(1),status}],nextCursor:null,inputStatus});
+        if(payload.method==='host/thread/live')return rpcReply(payload,{active:true,turn:{id:'history-1',status:'inProgress',items:[]}});
+        if(payload.method==='thread/resume')return rpcReply(payload,{thread:{id:'external-thread',canAcceptDirectInput:true},inputStatus:{threadId:'external-thread',locked:false}});
+        if(payload.method==='turn/start')return rpcReply(payload,{turn:{id:'new-turn',status:'inProgress',items:[]}});
+        return historyRpcResult(payload);
+      });
+      try{
+        const prompt=tab.document.querySelector('#prompt'),form=tab.document.querySelector('#composer'),send=tab.document.querySelector('#sendButton');
+        prompt.value='Keep this draft.';await tab.api.openThread('external-thread');await flushUi();
+        expect(prompt.disabled).toBe(true);expect(send.disabled).toBe(true);expect(form.hasAttribute('inert')).toBe(true);expect(form.classList.contains('is-locked')).toBe(true);
+        expect(prompt.placeholder).toContain('another Codex app or CLI');expect(prompt.value).toBe('Keep this draft.');
+        form.dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));
+        prompt.dispatchEvent(new tab.dom.window.KeyboardEvent('keydown',{key:'Enter',ctrlKey:true,bubbles:true,cancelable:true}));
+        send.click();await flushUi();
+        expect(tab.calls.some(call=>['thread/resume','turn/start','turn/steer','turn/interrupt','thread/queue/add','thread/queue/start'].includes(call.method))).toBe(false);
+        tab.api.notify('item/agentMessage/delta',{threadId:'external-thread',turnId:'history-1',itemId:'answer-1',delta:' Live output remains visible.'});
+        expect(tab.document.querySelector('#conversation').textContent).toContain('Live output remains visible.');
+        status='completed';await tab.api.syncActiveThread();expect(prompt.disabled).toBe(true);
+        locked=null;await tab.api.syncActiveThread();expect(prompt.disabled).toBe(true);
+        tab.dom.window.__codexWebuiI18n.setPreference('zh-CN');expect(prompt.placeholder).toContain('其他 Codex 应用或 CLI');
+        locked=false;await tab.api.syncActiveThread();
+        expect(prompt.disabled).toBe(false);expect(send.disabled).toBe(false);expect(form.hasAttribute('inert')).toBe(false);expect(prompt.value).toBe('Keep this draft.');
+        form.dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));await flushUi();
+        expect(tab.calls.filter(call=>['thread/resume','turn/start'].includes(call.method)).map(call=>call.method)).toEqual(['thread/resume','turn/start']);
+      }finally{tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} checks ownership before enabling a newly opened chat and ignores a late lock after starting a new chat`,async()=>{
+      let release!:(value:any)=>void;
+      const tab=await createTab(transport,'previous-thread',payload=>{
+        if(payload.method==='thread/read')return new Promise(resolve=>{release=result=>resolve(rpcReply(payload,result))});
+        return historyRpcResult(payload);
+      });
+      try{
+        const opening=tab.api.openThread('pending-thread'),prompt=tab.document.querySelector('#prompt');
+        expect(prompt.disabled).toBe(true);expect(prompt.placeholder).toContain('Checking');
+        tab.api.startNewTask();expect(prompt.disabled).toBe(false);
+        release({thread:{id:'pending-thread'},inputStatus:{threadId:'pending-thread',locked:true}});await opening;
+        expect(tab.api.state.active).toBeNull();expect(prompt.disabled).toBe(false);expect(tab.document.querySelector('#composer').classList.contains('is-locked')).toBe(false);
+      }finally{tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} never starts restored queued input while an idle CLI owns the conversation`,async()=>{
+      const tab=await createTab(transport,'queued-external',payload=>{
+        const inputStatus={threadId:'queued-external',locked:true};
+        if(payload.method==='thread/read')return rpcReply(payload,{thread:{id:'queued-external',cwd:'/tmp/shared-project'},inputStatus});
+        if(payload.method==='thread/turns/list')return rpcReply(payload,{data:[historyTurn(1)],nextCursor:null,inputStatus});
+        if(payload.method==='thread/queue/list')return rpcReply(payload,{data:[{id:'queued-entry',clientUserMessageId:'queued-client',input:[{type:'text',text:'Keep this queued input.'}]}],nextCursor:null});
+        return historyRpcResult(payload);
+      });
+      try{
+        await tab.api.openThread('queued-external');await flushUi();
+        expect(tab.document.querySelector('#prompt').disabled).toBe(true);
+        expect(tab.document.querySelector('#conversation').textContent).toContain('Keep this queued input.');
+        expect(tab.calls.some(call=>['thread/queue/start','thread/resume','turn/start'].includes(call.method))).toBe(false);
+      }finally{tab.dom.window.close()}
+    },30000);
+  }
+});
+
 describe('conversation model settings',()=>{
   const models=[
     {model:'gpt-model-a',displayName:'Model A',isDefault:true,defaultReasoningEffort:'medium',supportedReasoningEfforts:['low','medium','xhigh'].map(reasoningEffort=>({reasoningEffort}))},

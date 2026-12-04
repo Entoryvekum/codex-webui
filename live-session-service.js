@@ -158,6 +158,7 @@ export function applyRolloutEvent(state, event) {
   if (event.type === "event_msg" && payload.type === "task_started") {
     state.active = true;
     state.generation = randomUUID(); state.itemVersions.clear();
+    state.terminalTurns.delete(payload.turn_id);
     state.itemIndex.clear();
     state.commandCalls.clear();
     state.activeCommandId = null;
@@ -344,7 +345,7 @@ export class LiveSessionStore {
 
   readMetadata(path) {
     const { state } = this.#readEntry(path);
-    return { terminalTurns: [...state.terminalTurns.values()].map(turn => structuredClone(turn)), contextUsage: structuredClone(state.contextUsage) };
+    return { active: state.active, turnId: state.turn?.id || null, terminalTurns: [...state.terminalTurns.values()].map(turn => structuredClone(turn)), contextUsage: structuredClone(state.contextUsage) };
   }
 
   clear() { this.#entries.clear(); }

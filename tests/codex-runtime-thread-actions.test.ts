@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CodexRuntime } from "../codex-runtime.js";
 import { ApprovalModelRouter } from "../approval-model-router.js";
+import { SessionActivityReader } from "../session-activity-service.js";
 
 function threadActionRuntime() {
   const runtime = new CodexRuntime("work", {
@@ -21,6 +22,38 @@ function threadActionRuntime() {
 }
 
 describe("Codex thread actions", () => {
+  test('only a verified live CLI owner corrects an unloaded runtime\'s inferred interruption', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'codex-external-turn-')), path = join(directory, 'rollout.jsonl');
+    const at = Date.parse('2026-12-04T10:01:00Z');
+    const line = (payload: any) => JSON.stringify({ type: 'event_msg', timestamp: new Date(at).toISOString(), payload }) + '\n';
+    writeFileSync(path, line({ type: 'task_started', turn_id: 'cli-turn' }));
+    try {
+      for (const method of ['thread/turns/list', 'thread/read']) {
+        for (const scenario of ['running', 'no-owner', 'unknown-owner', 'reopened-old-log', 'loaded-idle', 'different-turn', 'explicit-completion', 'completed', 'failed', 'recorded-abort']) {
+          const runtime = threadActionRuntime(), internal = runtime as any, calls: string[] = [];
+          internal.threadPaths.set('own-thread', path); internal.safeThreadPath = () => path;
+          internal.threadStatuses.set('own-thread', { type: scenario === 'loaded-idle' ? 'idle' : 'notLoaded' });
+          const ownerAt = scenario === 'reopened-old-log' ? at + 60000 : at - 60000;
+          internal.sessionActivity = new SessionActivityReader({ readOwners: async () => ({ owners: new Map(['no-owner', 'unknown-owner'].includes(scenario) ? [] : [[path, ownerAt]]), complete: scenario !== 'unknown-owner' }) });
+          const status = ['completed', 'failed'].includes(scenario) ? scenario : 'interrupted';
+          internal.request = async (requested: string) => {
+            calls.push(requested);
+            const turn = { id: scenario === 'different-turn' ? 'older-turn' : 'cli-turn', status, items: [], completedAt: scenario === 'explicit-completion' ? at / 1000 : null };
+            return method === 'thread/read' ? { thread: { id: 'own-thread', modelProvider: 'bifrost', path, status: { type: scenario === 'loaded-idle' ? 'idle' : 'notLoaded' }, turns: [turn] } } : { data: [turn], nextCursor: null };
+          };
+          if (scenario === 'recorded-abort') writeFileSync(path, line({ type: 'task_started', turn_id: 'cli-turn' }) + line({ type: 'turn_aborted', turn_id: 'cli-turn' }));
+          else writeFileSync(path, line({ type: 'task_started', turn_id: 'cli-turn' }));
+          const reply = await runtime.dispatchBrowserMessage({ type: 'rpc', id: 3, method, params: { threadId: 'own-thread', includeTurns: true, itemsView: 'notLoaded' } });
+          expect(reply.type).toBe('rpc/result');
+          const turn = reply.result.thread?.turns[0] || reply.result.data[0];
+          expect(turn.status).toBe(scenario === 'running' ? 'inProgress' : status);
+          expect(calls).toEqual([method]);
+          runtime.dispose();
+        }
+      }
+    } finally { rmSync(directory, { recursive: true, force: true }) }
+  });
+
   test('live change cursors are scoped by provider and passed to the incremental reader',async()=>{
     const directory=mkdtempSync(join(tmpdir(),'codex-live-cursor-runtime-')),path=join(directory,'rollout.jsonl');writeFileSync(path,'');
     const runtime=new CodexRuntime(null,{defaultCwd:directory,codexHome:directory,defaultSessionsRoot:directory,isShuttingDown:()=>false,onChildExit(){}}),internal=runtime as any,calls:any[]=[];
@@ -234,7 +267,7 @@ describe("Codex thread actions", () => {
     let scans = 0;
     internal.threadPaths.set("own-thread", path);
     internal.safeThreadPath = () => path;
-    internal.liveSessions.read = () => { scans += 1; return { terminalTurns: [] }; };
+    internal.liveSessions.readMetadata = () => { scans += 1; return { terminalTurns: [] }; };
     for (const turns of [undefined, []]) {
       internal.request = async () => ({ thread: { id: "own-thread", modelProvider: "bifrost", path, ...(turns ? { turns } : {}) } });
       for (const method of ["thread/resume", "thread/read"]) {

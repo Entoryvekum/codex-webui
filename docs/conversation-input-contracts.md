@@ -47,3 +47,11 @@ eviction or service restart returns a new complete baseline. Cursors are local
 to a browser context and provider-checked on the bridge; no additional logs or
 database records are written. Server readers retain at most 16 visited logs,
 and metadata restoration never clones the active turn's full output.
+
+For an unloaded app-server, a synthetic interrupted turn without completion
+details may describe a CLI that is still running elsewhere. The bridge corrects
+only the matching active rollout turn when a live Codex writer owns that log
+and execution evidence belongs to the current owner. Recorded completion,
+loaded runtime status, older turns, stale logs and unknown ownership retain
+their original authority. Opening a conversation uses reads, without resuming
+or taking ownership of the CLI session.

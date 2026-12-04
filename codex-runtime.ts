@@ -245,7 +245,7 @@ export class CodexRuntime {
             for (const thread of page) thread.activity = activities.get(thread.id) || 'unknown';
           }
         }
-        if (["thread/read", "thread/resume", "thread/turns/list"].includes(method)) this.restoreRolloutMetadata(params, result);
+        if (["thread/read", "thread/resume", "thread/turns/list"].includes(method)) await this.restoreRolloutMetadata(params, result);
         this.recordReviewDiffsFromRpc(message.method, params, result);
         return { type: "rpc/result", id, result: method === "model/list" ? {...result, fastModeEnabled: this.fastModeEnabled} : result };
       } catch (error) {
@@ -421,7 +421,7 @@ export class CodexRuntime {
     return child && !child.startsWith("..") ? resolveSafeRegularFile(this.codexSessionsRoot, child) : null;
   }
 
-  private restoreRolloutMetadata(params: any, result: any) {
+  private async restoreRolloutMetadata(params: any, result: any) {
     const threadId = result?.thread?.id || params?.threadId;
     const turns = result?.thread?.turns || result?.data || [];
     const path = typeof threadId === "string" ? this.threadPaths.get(threadId) : null;
@@ -435,5 +435,13 @@ export class CodexRuntime {
       const completion = completions.get(turn?.id);
       if (completion) Object.assign(turn, completion);
     }
+    // An unloaded app-server can infer "interrupted" for another CLI's live
+    // turn. Correct only that projection, with both matching rollout identity
+    // and current process ownership. An old unfinished log alone is not proof.
+    if (!live.active || this.threadStatuses.get(threadId)?.type !== 'notLoaded' || completions.has(live.turnId)) return;
+    const candidate = turns.find(turn => turn?.id === live.turnId && turn.status === 'interrupted' && turn.completedAt == null && !turn.error && !turn.failure);
+    if (!candidate) return;
+    const [activity] = await this.sessionActivity.read([{ id: threadId, path: safePath, status: { type: 'notLoaded' } }]);
+    if (['running', 'waitingOnApproval', 'waitingOnUserInput'].includes(activity?.activity)) candidate.status = 'inProgress';
   }
 }

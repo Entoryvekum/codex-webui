@@ -170,6 +170,16 @@ describe("Desktop-style live session reader", () => {
     ]);
   });
 
+  test('an explicit restart of the same turn clears its earlier terminal record', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'codex-restarted-live-')), path = join(directory, 'rollout.jsonl');
+    try {
+      writeFileSync(path, line('event_msg', { type: 'task_started', turn_id: 'same-turn' })
+        + line('event_msg', { type: 'turn_aborted', turn_id: 'same-turn' })
+        + line('event_msg', { type: 'task_started', turn_id: 'same-turn' }));
+      expect(new LiveSessionStore().readMetadata(path)).toMatchObject({ active: true, turnId: 'same-turn', terminalTurns: [] });
+    } finally { rmSync(directory, { recursive: true, force: true }) }
+  });
+
   test("appends CLI steering and file edits once during incremental reads", () => {
     const directory = mkdtempSync(join(tmpdir(), "codex-live-session-"));
     const path = join(directory, "rollout.jsonl");

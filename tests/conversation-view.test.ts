@@ -136,7 +136,7 @@ test('overlapping tool history orders intact row/output pairs and retains expans
   } finally { dom.window.close() }
 });
 
-function streamingFixture() {
+function streamingFixture(overrides = {}) {
   const dom = new JSDOM('<main id="conversation"></main>'), root = dom.window.document.querySelector('main')!;
   const store = createConversationStore({ threadId: 'thread' }), caches = { items: new Map(), turns: new Map(), dividers: new Map() };
   let serial = 0;
@@ -158,6 +158,7 @@ function streamingFixture() {
     },
     finishActivity(group) { summaries.push(group) },
     finishTurn(turn, node) { node.querySelector('[data-worked-for-divider]').hidden = turn.status === 'inProgress' },
+    ...overrides,
   });
   store.subscribe(event => { if (!view.streamDelta(store, event)) view.render(store) });
   const delta = (itemId: string, text: string, itemType = 'agentMessage', field = 'text') => store.dispatch({ type: 'delta', source: 'stream', turnId: 'turn', itemId, itemType, field, index: 0, delta: text });
@@ -245,5 +246,21 @@ test('a late history page flushes current text through structural reconciliation
     range.selectNodeContents(oldBody);f.dom.window.getSelection()!.addRange(range);const selection = f.dom.window.getSelection()!.toString();
     f.delta('response', ' after page');f.flush();
     expect(f.dom.window.getSelection()!.toString()).toBe(selection);expect(oldBody.isConnected).toBe(true);
+  } finally { f.view.reset();f.dom.window.close() }
+});
+
+test('replaced contexts release removed activities, aliases and detached group caches', () => {
+  let released = 0;
+  const f = streamingFixture({disposeItem(node) { if (node.hasAttribute('data-item-id')) released++ }});
+  try {
+    for (let generation = 0; generation < 40; generation++) {
+      f.store.reset({threadId:'thread'});
+      f.snapshot([{id:`response-${generation}`,type:'agentMessage',text:'Small response'},{id:`tool-${generation}`,type:'commandExecution',status:'inProgress',aggregatedOutput:'small output'}]);
+      expect(f.view.resources()).toEqual({nodes:2,activityGroups:1,activityBoxes:1,outputs:1,turnSnapshots:1,pendingPaints:0});
+      expect(f.caches.items.size).toBe(1);expect(f.caches.turns.size).toBe(1);
+    }
+    expect(released).toBe(39);
+    f.view.reset();expect(released).toBe(40);expect(f.caches.items.size).toBe(0);expect(f.caches.turns.size).toBe(0);
+    expect(Object.values(f.view.resources()).every(value=>value===0)).toBe(true);
   } finally { f.view.reset();f.dom.window.close() }
 });

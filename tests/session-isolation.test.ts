@@ -142,6 +142,33 @@ describe('streaming render isolation',()=>{
   },30000);
 });
 
+describe('activity output lifetime',()=>{
+  for(const transport of ['ws','sse'])test(`${transport} collapsed command output stays out of the DOM and reopens with the latest output`,async()=>{
+    const tab=await createTab(transport,'lazy-output');
+    try{
+      tab.api.syncTurnSnapshot({id:'lazy-turn',status:'inProgress',items:[{id:'lazy-command',type:'commandExecution',status:'inProgress',command:'printf output',aggregatedOutput:'initial command output'}]});
+      const row=tab.document.querySelector('[data-item-id="lazy-command"]'),out=row.nextElementSibling;
+      expect(out.childNodes).toHaveLength(0);row.click();expect(out.querySelector('.command-shell-output pre').textContent).toBe('initial command output');
+      row.click();expect(out.childNodes).toHaveLength(0);
+      tab.api.notify('item/commandExecution/outputDelta',{threadId:'lazy-output',turnId:'lazy-turn',itemId:'lazy-command',delta:' and latest output'});
+      expect(out.childNodes).toHaveLength(0);row.click();expect(out.querySelector('.command-shell-output pre').textContent).toBe('initial command output and latest output');
+      row.click();expect(out.childNodes).toHaveLength(0);
+    }finally{tab.dom.window.close()}
+  },30000);
+
+  test('removing an active activity destroys its animation and does not retain detached rows',async()=>{
+    const tab=await createTab('ws','released-activity');let destroyed=0;
+    try{
+      tab.api.syncTurnSnapshot({id:'old-activity-turn',status:'inProgress',items:[{id:'old-search',type:'webSearch',status:'inProgress',query:'synthetic fixture'}]});await flushUi();
+      const row=tab.document.querySelector('[data-item-id="old-search"]');tab.api.state.motion.set(row,{destroy(){destroyed++}});
+      tab.api.conversationStore.reset({threadId:'released-activity',profile:null});
+      tab.api.syncTurnSnapshot({id:'new-small-turn',status:'inProgress',items:[{id:'new-small-response',type:'agentMessage',text:'New content'}]});
+      expect(destroyed).toBe(1);expect(tab.api.state.motion.size).toBe(0);expect(row.isConnected).toBe(false);expect(tab.api.state.activities.size).toBe(0);
+      tab.api.startNewTask();expect(destroyed).toBe(1);
+    }finally{tab.dom.window.close()}
+  },30000);
+});
+
 describe('conversation model settings',()=>{
   const models=[
     {model:'gpt-model-a',displayName:'Model A',isDefault:true,defaultReasoningEffort:'medium',supportedReasoningEfforts:['low','medium','xhigh'].map(reasoningEffort=>({reasoningEffort}))},

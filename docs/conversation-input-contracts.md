@@ -33,3 +33,8 @@ items, history reads and lifecycle changes reconcile immediately and include any
 buffered text. Navigation/revert cancels pending paints; a stale frame cannot
 update the next context. DOM batching never delays protocol ingestion or input
 acknowledgments.
+
+Collapsed activity outputs retain their latest source item without constructing
+hidden output DOM. Expanding paints it; collapsing the row/group releases its
+subtree. Reconciliation and reset dispose removed activities and animations,
+invalidate pending animation loads, and evict detached groups and node aliases.

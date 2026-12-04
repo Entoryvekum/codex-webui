@@ -159,7 +159,7 @@ result.citationClick=await page.evaluate(()=>new Promise(resolve=>{
 await page.click('.activity-group:not(.single) .activity-summary');
 result.groupExpansion=await page.evaluate(()=>({
   itemsVisible:getComputedStyle(document.querySelector('.activity-group:not(.single) .activity-items')).display!=='none',
-  outputHidden:getComputedStyle(document.querySelector('.activity-group:not(.single) .command-shell-wrap')).display==='none',
+  outputHidden:getComputedStyle(document.querySelector('.activity-group:not(.single) .command-activity + .activity-output')).display==='none',
 }));
 await page.click('.command-activity');
 result.commandExpansion=await page.evaluate(()=>{

@@ -6,7 +6,7 @@ const textFromInput = content => (content || []).filter(part => part.type === 't
 
 // The only owner of conversation node identities and placements. Presenters
 // below paint content/actions; they never merge protocol facts back into data.
-export function createConversationView({ root, caches, cwd, userActions, assistantActions, createActivity, paintActivity, finishTurn, finishActivity = () => {}, itemChanged = () => {}, translate = text => text, requestFrame = callback => callback(), cancelFrame = () => {}, onStreamPaint = () => {} }) {
+export function createConversationView({ root, caches, cwd, userActions, assistantActions, createActivity, paintActivity, finishTurn, finishActivity = () => {}, itemChanged = () => {}, disposeItem = () => {}, translate = text => text, requestFrame = callback => callback(), cancelFrame = () => {}, onStreamPaint = () => {} }) {
   const document = root.ownerDocument, containers = new Map(), nodes = new Map(), outputs = new Map(), fingerprints = new Map(), renderedBodies = new Map(), turnFingerprints = new Map(), groups = new Map();
   const pending = new Map(), activityParents = new Map(), activityBoxes = new Map();
   let frame = null;
@@ -147,7 +147,10 @@ export function createConversationView({ root, caches, cwd, userActions, assista
           if (activityParents.get(key) !== activity) dirtyGroups.add(activity);
           if (changed || !node) {
             const painted = paintActivity(item, activity, String(item.id));
-            if (painted?.nodeType === 1) node = painted;
+            if (painted?.nodeType === 1) {
+              if (node && node !== painted) { disposeItem(node); node.remove(); outputs.get(key)?.remove(); outputs.delete(key) }
+              node = painted;
+            }
             dirtyGroups.add(activity);
           }
           if (!node || node.dataset.itemId !== String(item.id)) node = [...activity.querySelectorAll('[data-item-id]')].find(row => row.dataset.itemId === String(item.id));
@@ -186,11 +189,21 @@ export function createConversationView({ root, caches, cwd, userActions, assista
       if (section === cursor) cursor = cursor.nextElementSibling;
       else root.insertBefore(section, cursor);
     }
-    for (const [key, section] of containers) if (!wantedSections.includes(section)) { section.remove(); containers.delete(key) }
+    for (const [key, section] of containers) if (!wantedSections.includes(section)) { section.remove(); containers.delete(key); turnFingerprints.delete(key) }
     if (list?.isConnected && list.nextElementSibling !== host) root.insertBefore(list, host);
     if (host && root.lastElementChild !== host) root.append(host);
-    for (const [key, node] of nodes) if (!used.has(key)) { node?.remove(); outputs.get(key)?.remove(); outputs.delete(key); nodes.delete(key); fingerprints.delete(key); renderedBodies.delete(key); activityParents.delete(key) }
+    for (const [key, node] of nodes) if (!used.has(key)) {
+      if (node) { disposeItem(node); node.remove(); for (const [id, cached] of caches.items) if (cached === node) caches.items.delete(id) }
+      outputs.get(key)?.remove(); outputs.delete(key); nodes.delete(key); fingerprints.delete(key); renderedBodies.delete(key); activityParents.delete(key);
+    }
+    for (const [key, group] of groups) if (!root.contains(group)) {
+      const turnId = group.closest('[data-turn-id]')?.dataset.turnId;
+      if (caches.activities?.get(turnId) === group) caches.activities.delete(turnId);
+      groups.delete(key); activityBoxes.delete(group);
+    }
+    for (const [id, node] of caches.turns) if (!root.contains(node)) { caches.turns.delete(id); caches.dividers.delete(id) }
   }
-  function reset() { cancelPending(); containers.clear(); nodes.clear(); outputs.clear(); fingerprints.clear(); renderedBodies.clear(); turnFingerprints.clear(); groups.clear(); activityParents.clear(); activityBoxes.clear() }
-  return { render, streamDelta, flush, reset };
+  function reset() { cancelPending(); for (const node of nodes.values()) if (node) disposeItem(node); containers.clear(); nodes.clear(); outputs.clear(); fingerprints.clear(); renderedBodies.clear(); turnFingerprints.clear(); groups.clear(); activityParents.clear(); activityBoxes.clear(); caches.items.clear(); caches.turns.clear(); caches.dividers.clear(); caches.activities?.clear() }
+  const resources = () => ({ nodes: nodes.size, activityGroups: groups.size, activityBoxes: activityBoxes.size, outputs: outputs.size, turnSnapshots: turnFingerprints.size, pendingPaints: pending.size });
+  return { render, streamDelta, flush, reset, resources };
 }

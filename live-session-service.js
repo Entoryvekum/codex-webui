@@ -1,4 +1,5 @@
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 
 function contentText(content) {
   if (typeof content === "string") return content;
@@ -108,6 +109,7 @@ function newState() {
     lastEventAt: null,
     terminalTurns: new Map(),
     contextUsage: { tokenUsage: null, updatedAt: null, awaitingUsageAfterCompaction: false },
+    generation: randomUUID(), revision: 0, itemVersions: new Map(),
   };
 }
 
@@ -118,6 +120,7 @@ function upsertItem(state, item) {
     state.itemIndex.set(item.id, state.turn.items.length);
     state.turn.items.push(item);
   } else state.turn.items[index] = { ...state.turn.items[index], ...item };
+  state.itemVersions.set(item.id, state.revision);
 }
 
 function finishActiveCommand(state, raw) {
@@ -132,11 +135,13 @@ function finishActiveCommand(state, raw) {
     aggregatedOutput: details.output || current.aggregatedOutput || "",
     ...(details.exitCode === null ? {} : { exitCode: details.exitCode }),
   };
+  state.itemVersions.set(current.id, state.revision);
   if (!details.running) state.activeCommandId = null;
 }
 
 export function applyRolloutEvent(state, event) {
   if (!event || typeof event !== "object") return state;
+  state.revision++;
   if (typeof event.timestamp === "string") state.lastEventAt = event.timestamp;
   const payload = event.payload || {};
   if (event.type === "compacted" || event.type === "event_msg" && payload.type === "item_completed" && payload.item?.type === "ContextCompaction") {
@@ -152,6 +157,7 @@ export function applyRolloutEvent(state, event) {
   }
   if (event.type === "event_msg" && payload.type === "task_started") {
     state.active = true;
+    state.generation = randomUUID(); state.itemVersions.clear();
     state.itemIndex.clear();
     state.commandCalls.clear();
     state.activeCommandId = null;
@@ -188,7 +194,7 @@ export function applyRolloutEvent(state, event) {
     if (Number.isFinite(payload.completed_at)) state.turn.completedAt = payload.completed_at;
     if (Number.isFinite(payload.duration_ms)) state.turn.durationMs = payload.duration_ms;
     if (payload.error) state.turn.error = rolloutError(payload.error);
-    for (const item of state.turn.items) if (item.status === "inProgress") item.status = state.turn.status;
+    for (const item of state.turn.items) if (item.status === "inProgress") { item.status = state.turn.status; state.itemVersions.set(item.id, state.revision) }
     state.activeCommandId = null;
     state.terminalTurns.set(state.turn.id, terminalTurn(payload, state.turn.status));
     return state;
@@ -198,7 +204,7 @@ export function applyRolloutEvent(state, event) {
     state.turn.status = "interrupted";
     if (Number.isFinite(payload.completed_at)) state.turn.completedAt = payload.completed_at;
     if (Number.isFinite(payload.duration_ms)) state.turn.durationMs = payload.duration_ms;
-    for (const item of state.turn.items) if (item.status === "inProgress") item.status = "interrupted";
+    for (const item of state.turn.items) if (item.status === "inProgress") { item.status = "interrupted"; state.itemVersions.set(item.id, state.revision) }
     state.activeCommandId = null;
     state.terminalTurns.set(state.turn.id, terminalTurn(payload, "interrupted"));
     return state;
@@ -273,13 +279,18 @@ export function parseRollout(text) {
 
 export class LiveSessionStore {
   #entries = new Map();
+  #maxEntries;
 
-  read(path) {
+  constructor({ maxEntries = 16 } = {}) {
+    this.#maxEntries = Number.isSafeInteger(maxEntries) ? Math.max(1, maxEntries) : 16;
+  }
+
+  #readEntry(path) {
     let entry = this.#entries.get(path);
     const fd = openSync(path, "r");
     try {
-      const size = fstatSync(fd).size;
-      if (!entry || size < entry.offset) entry = { offset: 0, remainder: "", state: newState() };
+      const stat = fstatSync(fd), size = stat.size;
+      if (!entry || size < entry.offset || stat.ino !== entry.inode || stat.dev !== entry.device) entry = { offset: 0, remainder: "", inode: stat.ino, device: stat.dev, state: newState() };
       if (size > entry.offset) {
         const bytes = Buffer.allocUnsafe(size - entry.offset);
         readSync(fd, bytes, 0, bytes.length, entry.offset);
@@ -292,15 +303,48 @@ export class LiveSessionStore {
           catch { /* Ignore malformed historical records. */ }
         }
       }
-      this.#entries.set(path, entry);
-      return {
-        active: entry.state.active,
-        lastEventAt: entry.state.lastEventAt,
-        turn: entry.state.active && entry.state.turn ? structuredClone(entry.state.turn) : null,
-        terminalTurns: [...entry.state.terminalTurns.values()].map(turn => structuredClone(turn)),
-        contextUsage: structuredClone(entry.state.contextUsage),
-      };
+      this.#entries.delete(path); this.#entries.set(path, entry);
+      while (this.#entries.size > this.#maxEntries) this.#entries.delete(this.#entries.keys().next().value);
+      return entry;
     } finally { closeSync(fd); }
+  }
+
+  read(path) {
+    const { state } = this.#readEntry(path);
+    return {
+      active: state.active, lastEventAt: state.lastEventAt,
+      turn: state.active && state.turn ? structuredClone(state.turn) : null,
+      terminalTurns: [...state.terminalTurns.values()].map(turn => structuredClone(turn)),
+      contextUsage: structuredClone(state.contextUsage),
+    };
+  }
+
+  readChanges(path, cursor) {
+    const { state } = this.#readEntry(path);
+    const incremental = cursor?.generation === state.generation && cursor.turnId === state.turn?.id
+      && Number.isSafeInteger(cursor.revision) && cursor.revision >= 0 && cursor.revision <= state.revision;
+    let turn = null;
+    const itemOrdinals = Object.create(null);
+    if (state.active && state.turn) {
+      const items = [], positions = new Map();
+      for (const item of state.turn.items) {
+        const ordinal = positions.get(item.type) || 0; positions.set(item.type, ordinal + 1);
+        if (incremental && !(state.itemVersions.get(item.id) > cursor.revision)) continue;
+        items.push(item);
+        if (item.type === 'agentMessage' || item.type === 'reasoning') itemOrdinals[item.id] = ordinal;
+      }
+      turn = structuredClone({ ...state.turn, items });
+      if (incremental) delete turn.itemsView;
+    }
+    return {
+      active: state.active, turn, lastEventAt: state.lastEventAt, contextUsage: structuredClone(state.contextUsage),
+      incremental, itemOrdinals, cursor: { generation: state.generation, turnId: state.turn?.id || null, revision: state.revision },
+    };
+  }
+
+  readMetadata(path) {
+    const { state } = this.#readEntry(path);
+    return { terminalTurns: [...state.terminalTurns.values()].map(turn => structuredClone(turn)), contextUsage: structuredClone(state.contextUsage) };
   }
 
   clear() { this.#entries.clear(); }

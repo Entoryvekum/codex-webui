@@ -221,7 +221,11 @@ export function createConversationStore(initial = {}, { diagnostics, submissionJ
       const observed = incoming.filter(item => item.type === type);
       for (const [index, item] of observed.entries()) {
         if (lookup(turn.id, item.id)) continue;
-        const candidate = known[index], value = text(item);
+        // A changes-only payload's local index is not its position in the
+        // complete source; using it could alias a later reply to an old one.
+        const ordinal = event.sourceOrdinals?.[item.id];
+        const position = event.sourceOrdinals ? (Number.isSafeInteger(ordinal) && ordinal >= 0 ? ordinal : -1) : index;
+        const candidate = known[position], value = text(item);
         if (!candidate || !value || phase(candidate.data) !== phase(item)) continue;
         const oppositeSource = event.source === 'live' ? [...(candidate.sources || [])].some(source => source !== 'live') : candidate.sources?.has('live');
         if (!oppositeSource) continue;

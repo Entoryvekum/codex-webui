@@ -21,6 +21,21 @@ function threadActionRuntime() {
 }
 
 describe("Codex thread actions", () => {
+  test('live change cursors are scoped by provider and passed to the incremental reader',async()=>{
+    const directory=mkdtempSync(join(tmpdir(),'codex-live-cursor-runtime-')),path=join(directory,'rollout.jsonl');writeFileSync(path,'');
+    const runtime=new CodexRuntime(null,{defaultCwd:directory,codexHome:directory,defaultSessionsRoot:directory,isShuttingDown:()=>false,onChildExit(){}}),internal=runtime as any,calls:any[]=[];
+    internal.threadProviders.set('own-thread','openai');internal.threadProviders.set('foreign-thread','bifrost');internal.threadPaths.set('own-thread',path);
+    internal.request=async()=>{throw new Error('No native/model requests expected')};
+    internal.liveSessions.readChanges=(file:string,cursor:any)=>{calls.push({file,cursor});return {active:true,turn:{id:'turn',items:[]},incremental:true,cursor:{generation:'g',turnId:'turn',revision:10}}};
+    try{
+      const cursor={generation:'g',turnId:'turn',revision:9};
+      const reply=await runtime.dispatchBrowserMessage({type:'rpc',id:1,method:'host/thread/live',params:{threadId:'own-thread',cursor}});
+      expect(reply.type).toBe('rpc/result');expect(reply.result.cursor.revision).toBe(10);expect(calls).toEqual([{file:path,cursor}]);
+      const foreign=await runtime.dispatchBrowserMessage({type:'rpc',id:2,method:'host/thread/live',params:{threadId:'foreign-thread',cursor}});
+      expect(foreign.type).toBe('rpc/error');expect(calls).toHaveLength(1);
+    }finally{runtime.dispose();rmSync(directory,{recursive:true,force:true})}
+  });
+
   test("old or ambiguous edit requests never reach native revert", async () => {
     const runtime = threadActionRuntime(), calls: string[] = [];
     (runtime as any).request = async (method: string) => { calls.push(method); throw new Error('No native request expected') };

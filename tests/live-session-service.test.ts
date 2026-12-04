@@ -1,10 +1,63 @@
 import { describe, expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { LiveSessionStore, parseRollout } from "../live-session-service.js";
 
 const line = (type: string, payload: any, timestamp = "2026-08-11T06:26:25.000Z") => JSON.stringify({ timestamp, type, payload }) + "\n";
+
+describe('cursor-based live changes',()=>{
+  const begin=(turn='turn')=>line('event_msg',{type:'task_started',turn_id:turn});
+  const message=(id:string,text:string)=>line('response_item',{type:'message',id,role:'assistant',phase:'commentary',content:[{type:'output_text',text}]});
+  test('unchanged polls omit old content and changed polls send just updated or new items',()=>{
+    const directory=mkdtempSync(join(tmpdir(),'codex-live-changes-')),path=join(directory,'rollout.jsonl'),store=new LiveSessionStore();
+    try{
+      writeFileSync(path,begin()+message('large','old content '.repeat(10000))+message('current','one'));
+      const initial=store.readChanges(path,null);expect(initial.incremental).toBe(false);expect(initial.turn.items).toHaveLength(2);
+      expect(store.readMetadata(path)).not.toHaveProperty('turn');expect(JSON.stringify(store.readMetadata(path)).length).toBeLessThan(500);
+      const same=store.readChanges(path,initial.cursor);expect(same.incremental).toBe(true);expect(same.turn.items).toEqual([]);expect(JSON.stringify(same).length).toBeLessThan(1000);
+      appendFileSync(path,message('current','one two')+message('next','new message'));
+      const changed=store.readChanges(path,same.cursor);expect(changed.turn.items.map((item:any)=>item.id)).toEqual(['current','next']);expect(changed.incremental).toBe(true);expect(changed.itemOrdinals).toEqual({current:1,next:2});
+      changed.turn.items[0].text='mutated client copy';expect(store.read(path).turn.items[1].text).toBe('one two');
+      expect(store.readChanges(path,changed.cursor).turn.items).toEqual([]);
+      appendFileSync(path,line('event_msg',{type:'token_count',info:{last_token_usage:{total_tokens:123}}}));
+      const usage=store.readChanges(path,changed.cursor);expect(usage.turn.items).toEqual([]);expect(usage.contextUsage.tokenUsage.last.totalTokens).toBe(123);
+    }finally{rmSync(directory,{recursive:true,force:true})}
+  });
+
+  test('an output update to an earlier command is included even when newer messages exist',()=>{
+    const directory=mkdtempSync(join(tmpdir(),'codex-live-command-')),path=join(directory,'rollout.jsonl'),store=new LiveSessionStore();
+    try{
+      writeFileSync(path,begin()+line('response_item',{type:'custom_tool_call',id:'command',call_id:'call',input:'const r=await tools.exec_command({cmd:"echo test"}); text(r);'})+message('later','later response'));
+      const initial=store.readChanges(path,null);
+      appendFileSync(path,line('response_item',{type:'custom_tool_call_output',call_id:'call',output:'Script completed\nOutput:\nnew result\n'}));
+      const changed=store.readChanges(path,initial.cursor);expect(changed.turn.items).toHaveLength(1);expect(changed.turn.items[0]).toMatchObject({id:'command',status:'completed',aggregatedOutput:'new result\n'});
+    }finally{rmSync(directory,{recursive:true,force:true})}
+  });
+
+  test('restart, turn changes, file replacement and invalid cursors fall back to a complete baseline',()=>{
+    const directory=mkdtempSync(join(tmpdir(),'codex-live-baseline-')),path=join(directory,'rollout.jsonl'),store=new LiveSessionStore();
+    try{
+      writeFileSync(path,begin()+message('a','first'));const initial=store.readChanges(path,null);
+      for(const cursor of [{...initial.cursor,generation:'other'}, {...initial.cursor,revision:-1},{...initial.cursor,revision:1e12},{...initial.cursor,revision:0.5}])expect(store.readChanges(path,cursor)).toMatchObject({incremental:false,turn:{items:[{id:'a'}]}});
+      expect(new LiveSessionStore().readChanges(path,initial.cursor).incremental).toBe(false);
+      appendFileSync(path,begin()+message('b','same turn restarted'));const restarted=store.readChanges(path,initial.cursor);expect(restarted.incremental).toBe(false);expect(restarted.turn.items.map((i:any)=>i.id)).toEqual(['b']);
+      appendFileSync(path,begin('another')+message('c','another turn'));const another=store.readChanges(path,restarted.cursor);expect(another.incremental).toBe(false);expect(another.turn.id).toBe('another');
+      writeFileSync(join(directory,'replacement'),begin('another')+message('d','new file '.repeat(200)));renameSync(join(directory,'replacement'),path);
+      const replaced=store.readChanges(path,another.cursor);expect(replaced.incremental).toBe(false);expect(replaced.turn.items.map((i:any)=>i.id)).toEqual(['d']);
+      writeFileSync(path,begin('another')+message('e','short'));expect(store.readChanges(path,replaced.cursor)).toMatchObject({incremental:false,turn:{items:[{id:'e'}]}});
+    }finally{rmSync(directory,{recursive:true,force:true})}
+  });
+  test('evicted readers recover a complete baseline instead of retaining every visited conversation',()=>{
+    const directory=mkdtempSync(join(tmpdir(),'codex-live-cache-')),store=new LiveSessionStore({maxEntries:1});
+    try{
+      const first=join(directory,'first.jsonl'),second=join(directory,'second.jsonl');writeFileSync(first,begin()+message('first','first content'));writeFileSync(second,begin()+message('second','second content'));
+      const initial=store.readChanges(first,null);store.readChanges(second,null);
+      const recovered=store.readChanges(first,initial.cursor);expect(recovered.incremental).toBe(false);expect(recovered.turn.items[0].text).toBe('first content');
+      expect(store.readChanges(first,recovered.cursor).turn.items).toEqual([]);
+    }finally{rmSync(directory,{recursive:true,force:true})}
+  });
+});
 
 describe("Desktop-style live session reader", () => {
   test("recovers latest context statistics after completion and compaction without confusing cumulative totals", () => {

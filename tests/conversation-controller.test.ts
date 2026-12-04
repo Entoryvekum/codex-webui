@@ -18,6 +18,20 @@ test('an old history response cannot enter the same thread after revert', async 
   await expect(pending).rejects.toMatchObject({ staleConversation: true }); expect(store.turns()).toEqual([]);
 });
 
+test('live cursors advance only within their context; empty deltas avoid history redraws',async()=>{
+  const {store,network,controller}=setup();
+  const turn={id:'cursor-turn',status:'inProgress',items:[{id:'opening',type:'userMessage',content:[{type:'text',text:'Original input'}]},{id:'answer',type:'agentMessage',phase:'commentary',text:'First'}]};
+  const cursor1={generation:'server-one',turnId:turn.id,revision:10},cursor2={...cursor1,revision:12};
+  async function beginLatest(){
+    const promise=controller.latest('thread');const call=network.calls.at(-1)!;expect(call.method).toBe('thread/turns/list');call.resolve({data:[{id:turn.id,status:'inProgress',itemsView:'notLoaded',items:[]}]});await flush();return {promise,live:network.calls.at(-1)!};
+  }
+  const first=await beginLatest();expect(first.live.params.cursor).toBeNull();first.live.resolve({active:true,turn,cursor:cursor1,incremental:false});await first.promise;
+  const second=await beginLatest();expect(second.live.params.cursor).toEqual(cursor1);second.live.resolve({active:true,turn:{id:turn.id,status:'inProgress',items:[{id:'answer',type:'agentMessage',phase:'commentary',text:'First and latest'},{id:'next-answer',type:'agentMessage',phase:'commentary',text:'First and latest, a new message'}]},itemOrdinals:{answer:0,'next-answer':1},cursor:cursor2,incremental:true});await second.promise;
+  expect(store.turn(turn.id).items.map((i:any)=>i.id)).toEqual(['opening','answer','next-answer']);expect(store.item(turn.id,'answer').text).toBe('First and latest');
+  const third=await beginLatest(),revision=store.state.revision;expect(third.live.params.cursor).toEqual(cursor2);third.live.resolve({active:true,turn:{id:turn.id,status:'inProgress',items:[]},cursor:cursor2,incremental:true});await third.promise;expect(store.state.revision).toBe(revision);
+  store.reset({threadId:'thread'});const reset=await beginLatest();expect(reset.live.params.cursor).toBeNull();reset.live.resolve({active:true,turn,cursor:cursor1,incremental:false});await reset.promise;expect(store.item(turn.id,'opening').content[0].text).toBe('Original input');
+});
+
 test('stream confirmation wins over a delayed queue acknowledgment', async () => {
   const { store, network, controller } = setup();
   const pending = controller.send({ method: 'thread/queue/add', params: { threadId: 'thread', input: user().content }, clientUserMessageId: 'client-one', kind: 'queue' });

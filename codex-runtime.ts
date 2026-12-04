@@ -227,7 +227,7 @@ export class CodexRuntime {
         const result = method === "host/thread/activity"
           ? await this.readThreadActivities(params.threadIds)
           : message.method === "host/thread/live"
-          ? await this.readLiveThread(params.threadId)
+          ? await this.readLiveThread(params.threadId, params.cursor)
           : await this.request(message.method, params);
         if (method === "thread/delete") {
           this.options.approvalModelRouter?.forget(params.threadId);
@@ -390,7 +390,7 @@ export class CodexRuntime {
     this.recordThreadPathsFromRpc(result);
   }
 
-  private async readLiveThread(threadId: unknown) {
+  private async readLiveThread(threadId: unknown, cursor?: any) {
     if (typeof threadId !== "string" || !threadId) throw new Error("Invalid thread id");
     let path = this.threadPaths.get(threadId);
     if (!path) {
@@ -401,6 +401,7 @@ export class CodexRuntime {
     if (!path) return { active: false, turn: null, lastEventAt: null };
     const safePath = this.safeThreadPath(path);
     if (!safePath) throw new Error("Thread rollout is outside the Codex sessions directory");
+    if (cursor !== undefined) return this.liveSessions.readChanges(safePath, cursor);
     const { active, turn, lastEventAt, contextUsage } = this.liveSessions.read(safePath);
     return { active, turn, lastEventAt, contextUsage };
   }
@@ -427,7 +428,7 @@ export class CodexRuntime {
     if (!path || !Array.isArray(turns) || !turns.length) return;
     const safePath = this.safeThreadPath(path);
     if (!safePath) return;
-    const live = this.liveSessions.read(safePath);
+    const live = this.liveSessions.readMetadata(safePath);
     result.contextUsage = live.contextUsage;
     const completions = new Map(live.terminalTurns.map((turn: any) => [turn.id, turn]));
     for (const turn of turns) {

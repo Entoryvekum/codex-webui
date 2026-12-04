@@ -3,6 +3,7 @@ import { historyEvent, notificationEvent, snapshotEvent, TERMINAL } from './even
 export function createConversationController({ store, rpc, clock = globalThis, onError = () => {}, onPoll = () => {}, onContextUsage = () => {}, canPoll = () => true, pollDelay = delay => delay, trace = () => {} }) {
   let pollTimer = null, pollInFlight = null;
   let lastReconciliation = '';
+  let liveCursor = null;
   const stale = () => Object.assign(new Error('Conversation changed'), { staleConversation: true, silentTransportSwitch: true });
 
   async function request(method, params, fence = store.readFence()) {
@@ -38,11 +39,14 @@ export function createConversationController({ store, rpc, clock = globalThis, o
     const turn = result.data?.[0]; if (!turn) return null;
     if (turn.status === 'inProgress') {
       try {
-        const { result: live } = await request('host/thread/live', { threadId }, fence);
+        const cursor = liveCursor?.context.generation === fence.context.generation && liveCursor?.context.threadId === threadId && liveCursor?.turnId === turn.id ? liveCursor.value : null;
+        const { result: live } = await request('host/thread/live', { threadId, cursor }, fence);
         if (live.active && live.turn?.id === turn.id) {
-          const known = store.turn(turn.id), hasInput = value => value?.items?.some(item => item.type === 'userMessage' && item.content?.length);
-          store.dispatch(snapshotEvent(live.turn, { ...fence, source: 'live' }));
-          if (!hasInput(live.turn) && !hasInput(known)) {
+          const known = store.state.turns.get(turn.id), hasInput = value => value?.items?.some(item => item.type === 'userMessage' && item.content?.length);
+          const knownInput = known?.order.some(key => { const item = store.state.entities.get(key)?.data; return item?.type === 'userMessage' && item.content?.length });
+          if (!live.incremental || live.turn.items?.length) store.dispatch(snapshotEvent(live.turn, { ...fence, source: 'live', ...(live.itemOrdinals ? { sourceOrdinals: live.itemOrdinals } : {}) }));
+          liveCursor = live.cursor ? { context: fence.context, turnId: turn.id, value: live.cursor } : null;
+          if (!hasInput(live.turn) && !knownInput) {
             try {
               const { result: full } = await request('thread/turns/list', { ...params, itemsView: 'full' }, fence);
               // The full read supplies missing inputs. Its older output cannot

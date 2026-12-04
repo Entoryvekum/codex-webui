@@ -38,3 +38,12 @@ Collapsed activity outputs retain their latest source item without constructing
 hidden output DOM. Expanding paints it; collapsing the row/group releases its
 subtree. Reconciliation and reset dispose removed activities and animations,
 invalidate pending animation loads, and evict detached groups and node aliases.
+
+Live polling carries an in-memory reader-generation/turn/revision cursor. After
+the initial baseline, it returns only changed/new items, with their ordinals in
+the complete source sequence for identity reconciliation. Empty changes do not
+redraw history. A missing/stale cursor, new turn, replaced/truncated file, reader
+eviction or service restart returns a new complete baseline. Cursors are local
+to a browser context and provider-checked on the bridge; no additional logs or
+database records are written. Server readers retain at most 16 visited logs,
+and metadata restoration never clones the active turn's full output.

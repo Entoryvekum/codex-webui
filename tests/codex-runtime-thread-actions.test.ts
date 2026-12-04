@@ -22,6 +22,26 @@ function threadActionRuntime() {
 }
 
 describe("Codex thread actions", () => {
+  test('side-agent activity resolves unlisted children through provider-checked metadata only', async () => {
+    const runtime = threadActionRuntime(), internal = runtime as any, calls: string[] = [];
+    internal.request = async (method: string, params: any) => {
+      expect(method).toBe('thread/read'); expect(params.includeTurns).toBe(false); calls.push(params.threadId);
+      if (params.threadId === 'missing-child') throw new Error('Thread not found');
+      return { thread: { id: params.threadId, modelProvider: params.threadId === 'foreign-child' ? 'openai' : 'bifrost', status: { type: params.threadId === 'idle-child' ? 'idle' : 'active', activeFlags: [] } } };
+    };
+    try {
+      const reply = await runtime.dispatchBrowserMessage({ type: 'rpc', id: 1, method: 'host/thread/activity', params: { threadIds: ['idle-child', 'busy-child', 'foreign-child', 'missing-child'], resolveUnlisted: true } });
+      expect(reply.type).toBe('rpc/result'); expect(reply.result.data).toEqual([
+        { id: 'idle-child', activity: 'idle' }, { id: 'busy-child', activity: 'running' },
+        { id: 'foreign-child', activity: 'unknown' }, { id: 'missing-child', activity: 'unknown' },
+      ]);
+      expect(calls).toEqual(['idle-child', 'busy-child', 'foreign-child', 'missing-child']);
+      calls.length = 0;
+      await runtime.dispatchBrowserMessage({ type: 'rpc', id: 2, method: 'host/thread/activity', params: { threadIds: ['idle-child', 'busy-child'], resolveUnlisted: true } });
+      expect(calls).toEqual([]);
+    } finally { runtime.dispose() }
+  });
+
   test('unavailable ownership information does not prevent reading empty history', async () => {
     const runtime = threadActionRuntime(), internal = runtime as any;
     internal.threadPaths.set('own-thread', '/missing/rollout.jsonl'); internal.threadStatuses.set('own-thread', { type: 'notLoaded' });

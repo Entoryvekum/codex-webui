@@ -64,3 +64,11 @@ and remains separate from readable/streaming history. Ownership updates are
 fenced by conversation generation and request order. Input mutations also
 refresh the ownership check on the bridge before resume, revert, queue writes,
 start, steer or interrupt; they never acquire an external writer's session.
+
+Side-agent cards use current thread activity, not historical spawn/interact or
+collaboration-tool completion as execution status. While the side-task panel is
+selected, parent reconciliation refreshes child activity at most every 2.5s in
+batches of 200. Unlisted children are resolved by provider-checked metadata-only
+reads. Notifications supersede older polls; parent changes discard pending
+results and unavailable activity is shown as unknown. Cards are native links,
+so modified clicks open another tab without navigating the parent conversation.

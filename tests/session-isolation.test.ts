@@ -236,6 +236,53 @@ describe('external conversation input lock',()=>{
   }
 });
 
+describe('live side-agent status',()=>{
+  for(const transport of ['ws','sse']){
+    test(`${transport} reports idle independently of spawn history and keeps newer notifications over older polls`,async()=>{
+      let release:any,delay=false,fail=false;
+      const tab=await createTab(transport,'parent',payload=>{
+        if(payload.method==='host/thread/activity'){
+          expect(payload.params.resolveUnlisted).toBe(true);
+          if(fail)return {type:'rpc/error',id:payload.id,error:'Disconnected'};
+          const result={data:[{id:'child-idle',activity:'idle'},{id:'child-busy',activity:'running'}]};
+          return delay?new Promise(resolve=>{release=()=>resolve(rpcReply(payload,result))}):rpcReply(payload,result);
+        }
+        return historyRpcResult(payload);
+      },{profile:'bifrost'});
+      try{
+        const item={id:'spawn',type:'collabAgentToolCall',tool:'spawnAgent',status:'completed',receiverThreadIds:['child-idle'],agentsStates:{'child-idle':{status:'running'}}};
+        tab.api.syncTurnSnapshot({id:'parent-turn',status:'inProgress',items:[item,{id:'child-event',type:'subAgentActivity',agentThreadId:'child-busy',kind:'interacted'}]});
+        const status=(id:string)=>tab.document.querySelector(`.side-task-card[data-thread-id="${id}"] .side-task-status`).textContent;
+        expect(status('child-idle')).toBe('unknown');
+        await tab.api.syncSideTaskActivities(true);expect(status('child-idle')).toBe('idle');expect(status('child-busy')).toBe('running');
+        const originalCard=tab.document.querySelector('.side-task-card[data-thread-id="child-idle"]');
+        tab.api.syncTurnSnapshot({id:'parent-turn',status:'inProgress',items:[{...item,id:'old-spawn-copy'}]});expect(status('child-idle')).toBe('idle');
+        expect(tab.document.querySelector('.side-task-card[data-thread-id="child-idle"]')).toBe(originalCard);
+        const link=tab.document.querySelector('.side-task-card[data-thread-id="child-idle"]');expect(link.tagName).toBe('A');
+        expect(new URL(link.href).searchParams.get('thread')).toBe('child-idle');expect(new URL(link.href).searchParams.get('profile')).toBe('bifrost');
+        const calls=tab.calls.length;await link.onclick(new tab.dom.window.MouseEvent('click',{button:0,ctrlKey:true}));expect(tab.calls).toHaveLength(calls);expect(tab.api.state.active.id).toBe('parent');
+        delay=true;const pending=tab.api.syncSideTaskActivities(true);await flushUi();
+        tab.api.notify('thread/status/changed',{threadId:'child-idle',status:{type:'active',activeFlags:[]}});expect(status('child-idle')).toBe('running');
+        release();await pending;expect(status('child-idle')).toBe('running');
+        tab.api.notify('turn/completed',{threadId:'child-busy',turn:{id:'child-turn',status:'completed',items:[]}});expect(status('child-busy')).toBe('idle');
+        delay=false;fail=true;await tab.api.syncSideTaskActivities(true);expect(status('child-idle')).toBe('unknown');
+      }finally{tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} discards an old parent's side-agent poll after switching conversations`,async()=>{
+      let release:any;
+      const tab=await createTab(transport,'old-parent',payload=>payload.method==='host/thread/activity'?new Promise(resolve=>{release=()=>resolve(rpcReply(payload,{data:[{id:'child',activity:'idle'}]}))}):historyRpcResult(payload));
+      try{
+        const item={id:'child-event',type:'subAgentActivity',agentThreadId:'child',kind:'created'};
+        tab.api.syncTurnSnapshot({id:'old-turn',status:'inProgress',items:[item]});const pending=tab.api.syncSideTaskActivities(true);await flushUi();
+        tab.api.startNewTask();tab.api.state.active={id:'new-parent',cwd:'/tmp',turns:[]};tab.api.syncTurnSnapshot({id:'new-turn',status:'inProgress',items:[item]});
+        release();await pending;
+        expect(tab.document.querySelector('.side-task-status').textContent).toBe('unknown');expect(tab.api.state.active.id).toBe('new-parent');
+      }finally{tab.dom.window.close()}
+    },30000);
+  }
+});
+
 describe('conversation model settings',()=>{
   const models=[
     {model:'gpt-model-a',displayName:'Model A',isDefault:true,defaultReasoningEffort:'medium',supportedReasoningEfforts:['low','medium','xhigh'].map(reasoningEffort=>({reasoningEffort}))},

@@ -4925,6 +4925,7 @@ body {
   line-height: 18px;
 }
 .side-task-card {
+  text-decoration: none;
   width: 100%;
   display: grid;
   grid-template-columns: 18px minmax(0,1fr) auto;
@@ -4989,8 +4990,11 @@ body {
 .side-task-status.running,.side-task-status.pendingInit {
   color: #78aaf2;
 }
-.side-task-status.completed {
+.side-task-status.completed,.side-task-status.idle {
   color: var(--app-success,#65a976);
+}
+.side-task-status.waitingOnApproval,.side-task-status.waitingOnUserInput {
+  color: var(--app-warning,#d7ae58);
 }
 .side-task-status.errored,.side-task-status.interrupted {
   color: #d56b6b;

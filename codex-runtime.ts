@@ -230,7 +230,7 @@ export class CodexRuntime {
           this.options.approvalModelRouter?.set(params.threadId, approvalModel);
         }
         const result = method === "host/thread/activity"
-          ? await this.readThreadActivities(params.threadIds)
+          ? await this.readThreadActivities(params.threadIds, params.resolveUnlisted === true)
           : message.method === "host/thread/live"
           ? await this.readLiveThread(params.threadId, params.cursor)
           : await this.request(message.method, params);
@@ -412,12 +412,21 @@ export class CodexRuntime {
     return { active, turn, lastEventAt, contextUsage };
   }
 
-  private async readThreadActivities(threadIds: unknown) {
-    if (!Array.isArray(threadIds) || threadIds.length > 200 || threadIds.some(id => typeof id !== 'string' || this.threadProviders.get(id) !== this.modelProvider)) throw new Error('Invalid activity thread ids');
+  private async readThreadActivities(threadIds: unknown, resolveUnlisted = false) {
+    if (!Array.isArray(threadIds) || threadIds.length > 200 || threadIds.some(id => typeof id !== 'string' || !id || !resolveUnlisted && this.threadProviders.get(id) !== this.modelProvider)) throw new Error('Invalid activity thread ids');
+    if (resolveUnlisted) {
+      // Side agents need not appear in the sidebar's paginated thread list.
+      // Resolve metadata only; never resume them or read their conversation.
+      for (const id of new Set(threadIds)) {
+        if (this.threadProviders.has(id)) continue;
+        try { await this.assertThreadProvider(id) } catch { /* Missing/foreign children stay unknown. */ }
+      }
+    }
     const threads = [...new Set(threadIds)].map(id => {
       let path: string | null = null;
-      try { const known = this.threadPaths.get(id); if (known) path = this.safeThreadPath(known) } catch { /* Show an unknown status for an inaccessible rollout. */ }
-      return { id, path, status: this.threadStatuses.get(id) };
+      const scoped = this.threadProviders.get(id) === this.modelProvider;
+      try { const known = scoped && this.threadPaths.get(id); if (known) path = this.safeThreadPath(known) } catch { /* Show an unknown status for an inaccessible rollout. */ }
+      return { id, path, status: scoped ? this.threadStatuses.get(id) : undefined };
     });
     return { data: await this.sessionActivity.read(threads) };
   }

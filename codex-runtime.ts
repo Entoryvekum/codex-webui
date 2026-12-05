@@ -251,7 +251,7 @@ export class CodexRuntime {
           }
         }
         if (["thread/read", "thread/resume", "thread/turns/list"].includes(method)) await this.restoreRolloutMetadata(params, result);
-        if (["thread/read", "thread/resume", "thread/turns/list"].includes(method)) result.inputStatus = await this.readThreadInputStatus(result?.thread?.id || params.threadId);
+        if (["thread/read", "thread/resume", "thread/turns/list", "thread/revert"].includes(method)) result.inputStatus = await this.readThreadInputStatus(result?.thread?.id || params.threadId);
         this.recordReviewDiffsFromRpc(message.method, params, result);
         return { type: "rpc/result", id, result: method === "model/list" ? {...result, fastModeEnabled: this.fastModeEnabled} : result };
       } catch (error) {

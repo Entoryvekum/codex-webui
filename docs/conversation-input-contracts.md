@@ -65,6 +65,13 @@ fenced by conversation generation and request order. Input mutations also
 refresh the ownership check on the bridge before resume, revert, queue writes,
 start, steer or interrupt; they never acquire an external writer's session.
 
+Editing first persists the replacement input in the browser recovery journal,
+without the retiring turn's ID; storage failure blocks revert. After the native
+revert acknowledgement, its input ownership is applied before replacement
+submission. The same client input ID survives reset and submission, so slow or
+failed retained-history reads cannot silently block or duplicate the edit.
+Uncertain outcomes keep the recovery copy and never resend it on refresh.
+
 Side-agent cards use current thread activity, not historical spawn/interact or
 collaboration-tool completion as execution status. While the side-task panel is
 selected, parent reconciliation refreshes child activity at most every 2.5s in

@@ -879,6 +879,8 @@ async function submitEditedUserMessage(turn,text){
   if(!threadId||!turnId||!text||activeTurnId()||form?.getAttribute('aria-busy')==='true')return;
   if(!canEditUserMessage(turn)){toast(t(UNSAFE_MESSAGE_EDIT),5200);return}
   const requestId=conversationRequestGate.next();
+  const clientUserMessageId=createClientUserMessageId(),editContext=conversationStore.context();
+  let reverted=false;
   form?.setAttribute('aria-busy','true');for(const button of form?.querySelectorAll('button')||[])button.disabled=true;
   const textarea=form?.querySelector('textarea');if(textarea)textarea.disabled=true;
   try{
@@ -887,16 +889,29 @@ async function submitEditedUserMessage(turn,text){
       if(!isCurrent())throw transportSwitchError();
       if(activeTurnId()||!canEditUserMessage(turn)||turn.dataset.itemId!==itemId)throw new Error(t(UNSAFE_MESSAGE_EDIT));
     };
+    // Save the replacement before the destructive revert, without tying this
+    // recovery copy to the turn that is about to be retired.
+    if(submissionJournal.write(editContext,{clientUserMessageId,input:[{type:'text',text}],kind:'start',status:'awaiting-confirmation'})!==true){
+      throw new Error(t('Could not save a local recovery copy'));
+    }
     const result=await revertEditedThread(threadId,turnId,itemId,isCurrent,assertEditable);
+    reverted=true;
     if(!isCurrent())return;
     const history=createConversationHistory(threadId,result.turnsBackwardsCursor);history.metadataLoaded=true;
     const branch=conversationStore.state.order,index=branch.indexOf(turnId);
     activateConversation({...state.active,...result.thread},history,index<0?[turnId]:branch.slice(index));
+    // A successful revert is a write acknowledgement from this runtime. Its
+    // input status must be applied before attempting the replacement, without
+    // waiting for retained-history hydration to clear the generic opening lock.
+    receiveThreadInputStatus(result.inputStatus||{threadId,locked:false});
     // Rehydrate retained history independently: a slow or failed page must not
     // prevent sending the replacement after the durable revert has succeeded.
     void loadConversationPage(history,true);
-    const prompt=$('#prompt');prompt.value=text;resizePrompt();await submitPrompt({preventDefault(){}});
+    const prompt=$('#prompt');prompt.value=text;resizePrompt();
+    if(composerInputLocked()){toast(t(THREAD_INPUT_LOCKED_MESSAGE),5200);return}
+    await submitPrompt({preventDefault(){},clientUserMessageId});
   }catch(error){
+    if(!reverted&&isExplicitRejection(error))submissionJournal.remove(editContext,clientUserMessageId);
     if(state.active?.id!==threadId||!conversationRequestGate.isCurrent(requestId))return;
     if(turn.isConnected){form?.removeAttribute('aria-busy');for(const button of form?.querySelectorAll('button')||[])button.disabled=false;if(textarea)textarea.disabled=false}
     else{const prompt=$('#prompt');prompt.value=text;resizePrompt()}
@@ -954,7 +969,7 @@ async function submitPrompt(event){
   event.preventDefault();closeComposerAutocomplete();closePermissionMenu();
   const input=$('#prompt'),text=input.value.trim(),turnId=activeTurnId(),immediate=Boolean(event.immediate);
   if(turnId&&!text){await interruptActiveTurn();return}if(!text)return;
-  const mentions=state.composerMentions,inputItems=[{type:'text',text}],clientUserMessageId=createClientUserMessageId();
+  const mentions=state.composerMentions,inputItems=[{type:'text',text}],clientUserMessageId=event.clientUserMessageId||createClientUserMessageId();
   input.value='';state.composerMentions=[];renderContextTray();resizePrompt();
   const restoreInput=()=>{if(!input.value){input.value=text;state.composerMentions=mentions;renderContextTray();resizePrompt()}};
   if(turnId){

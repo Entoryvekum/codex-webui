@@ -1412,6 +1412,35 @@ describe('sidebar session activity',()=>{
 });
 
 describe('conversation history pagination',()=>{
+  for(const transport of ['ws','sse'])test(`${transport} saves an edited prompt before revert and restores it after a page refresh without sending`,async()=>{
+    let release:any;
+    const tab=await createTab(transport,'saved-edit',payload=>payload.method==='thread/revert'?new Promise(resolve=>{release=()=>resolve({type:'rpc/error',id:payload.id,error:'Cancelled test revert'})}):historyRpcResult(payload));
+    let refreshed:any;
+    try{
+      tab.api.syncTurnSnapshot(historyTurn(0));tab.api.syncTurnSnapshot(historyTurn(1));sendEditedMessage(tab,'history-1','Recover this edited prompt.');await flushUi();
+      const storage:any={};for(let i=0;i<tab.dom.window.localStorage.length;i++){const key=tab.dom.window.localStorage.key(i);storage[key]=tab.dom.window.localStorage.getItem(key)}
+      const saved=Object.entries(storage).filter(([key])=>key.startsWith('codex-webui-unconfirmed-input:')).map(([,value])=>JSON.parse(value as string));
+      expect(saved).toHaveLength(1);expect(saved[0].input).toEqual([{type:'text',text:'Recover this edited prompt.'}]);expect(saved[0].turnId).toBeUndefined();
+      refreshed=await createTab(transport,'saved-edit',historyRpcResult,{storage});await refreshed.api.openThread('saved-edit');await flushUi();
+      expect(refreshed.document.querySelector('.pending-user-turn').textContent).toContain('Recover this edited prompt.');
+      expect(refreshed.calls.some(call=>['thread/revert','turn/start','thread/resume'].includes(call.method))).toBe(false);
+      release();await flushUi();
+    }finally{release?.();refreshed?.dom.window.close();tab.dom.window.close()}
+  },30000);
+
+  for(const transport of ['ws','sse'])test(`${transport} refuses destructive editing when the recovery copy cannot be saved`,async()=>{
+    const tab=await createTab(transport,'quota-edit',historyRpcResult);
+    try{
+      const prototype=tab.dom.window.Storage.prototype,original=prototype.setItem;
+      prototype.setItem=function(key:string,value:string){if(key.startsWith('codex-webui-unconfirmed-input:'))throw new Error('Quota exceeded');return original.call(this,key,value)};
+      tab.api.syncTurnSnapshot(historyTurn(0));tab.api.syncTurnSnapshot(historyTurn(1));sendEditedMessage(tab,'history-1','Keep this edit.');await flushUi();
+      expect(tab.calls.some(call=>['thread/revert','thread/resume','turn/start'].includes(call.method))).toBe(false);
+      expect(tab.document.querySelector('#conversation').textContent).toContain('Answer 1');
+      expect(tab.document.querySelector('.user-message-editor textarea').value).toBe('Keep this edit.');
+      expect(tab.document.querySelector('.user-message-editor textarea').disabled).toBe(false);
+    }finally{tab.dom.window.close()}
+  },30000);
+
   for(const transport of ['ws','sse'])for(const entry of ['sidebar','url'])test(`${transport} Bifrost opens from ${entry} when browser preference storage is full`,async()=>{
     const threadId='stored-bifrost-chat',cwd='/tmp/shared-project',storageQuota=2048;
     const storage:Record<string,string>={'codex-webui-locale':'en','codex-webui-project:profile:bifrost':cwd};

@@ -132,6 +132,8 @@ Object.assign(ZH_CN, {
   "Send": "发送",
   "Fork created": "已创建分叉",
   "Could not edit this message": "无法编辑此消息",
+  "Sending edited message…": "正在发送修改后的消息…",
+  "Connection changed. Check the conversation before retrying this edit.": "连接发生变化，请确认会话状态后再重试修改。",
   "Only the opening message of a turn can be edited. Send a new message to correct a message sent during the turn.": "只能编辑每轮的起始消息。轮中插话如需纠正，请追加一条新消息。",
   "Reload the page before editing this message.": "请刷新页面后再编辑此消息。",
   "Cannot edit messages while this conversation is running.": "会话运行期间无法编辑消息。",

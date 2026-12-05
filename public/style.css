@@ -3138,6 +3138,16 @@ body {
   justify-content: flex-end;
   gap: 7px;
 }
+.user-message-edit-status {
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.user-message-edit-status.error {
+  color: var(--app-danger);
+}
 .user-message-editor-actions button {
   min-width: 58px;
   height: 30px;
@@ -3146,6 +3156,10 @@ body {
   border-radius: 999px;
   color: var(--app-text);
   font-size: 11px;
+}
+.user-message-editor-actions button:disabled {
+  opacity: .45;
+  cursor: not-allowed;
 }
 .user-message-edit-submit {
   border-color: var(--app-text)!important;

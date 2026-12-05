@@ -1189,12 +1189,81 @@ function sendEditedMessage(tab:any,turnId:string,text:string){
   const turn=tab.document.querySelector(`.user-turn[data-turn-id="${turnId}"]`);
   turn.querySelector('[aria-label="Edit"]').click();
   const form=turn.querySelector('form');form.querySelector('textarea').value=text;
-  form.dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));
+  form.querySelector('.user-message-edit-submit').click();
   return {turn,form};
 }
 
 describe('safe user message editing',()=>{
   for(const transport of ['ws','sse']){
+    test(`${transport} keeps a failed edit's exact error beside the draft across background reads`,async()=>{
+      let release!:(value:any)=>void;
+      const tab=await createTab(transport,'editor-error',payload=>payload.method==='thread/resume'?new Promise(resolve=>{release=result=>resolve({...result,id:payload.id})}):historyRpcResult(payload));
+      try{
+        tab.api.syncTurnSnapshot(historyTurn(0));tab.api.state.active.canAcceptDirectInput=false;
+        const {form}=sendEditedMessage(tab,'history-0','Keep this correction.');await flushUi();
+        const status=form.querySelector('[data-edit-status]'),send=form.querySelector('[type="submit"]');
+        expect(status.hidden).toBe(false);expect(status.textContent).toBe('Sending edited message…');
+        expect(form.getAttribute('aria-busy')).toBe('true');expect(send.disabled).toBe(true);
+        release({type:'rpc/error',error:'Synthetic resume failure: recorder unavailable'});await flushUi();
+        expect(status.hidden).toBe(false);expect(status.textContent).toBe('Synthetic resume failure: recorder unavailable');
+        expect(form.getAttribute('aria-busy')).toBeNull();expect(send.disabled).toBe(false);
+        expect(form.querySelector('textarea').value).toBe('Keep this correction.');
+        expect(tab.document.querySelector('#conversation').textContent).toContain('Answer 0');
+        tab.api.syncTurnSnapshot(historyTurn(0));await flushUi();
+        expect(status.hidden).toBe(false);expect(status.textContent).toContain('recorder unavailable');
+        tab.dom.window.__codexWebuiI18n.setPreference('zh-CN');
+        expect(status.textContent).toContain('recorder unavailable');
+        expect(tab.calls.some(call=>['thread/revert','turn/start'].includes(call.method))).toBe(false);
+        form.querySelector('textarea').dispatchEvent(new tab.dom.window.Event('input',{bubbles:true}));
+        expect(status.hidden).toBe(true);
+      }finally{release?.({type:'rpc/error',error:'Test cleanup'});tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} explains an ownership change in an open editor and sends after it unlocks`,async()=>{
+      let locked=false;
+      const tab=await createTab(transport,'editor-owner',payload=>{
+        if(payload.method==='thread/turns/list')return rpcReply(payload,{data:[historyTurn(0)],nextCursor:null,inputStatus:{threadId:'editor-owner',locked}});
+        if(payload.method==='thread/revert')return rpcReply(payload,{thread:{id:'editor-owner',canAcceptDirectInput:true,turns:[]},inputStatus:{threadId:'editor-owner',locked:false}});
+        return historyRpcResult(payload);
+      });
+      try{
+        tab.api.syncTurnSnapshot(historyTurn(0));tab.api.state.active.canAcceptDirectInput=true;
+        const bubble=tab.document.querySelector('[data-item-id="user-0"]');bubble.querySelector('[data-edit-message]').click();
+        const form=bubble.querySelector('form'),textarea=form.querySelector('textarea'),send=form.querySelector('[type="submit"]');
+        textarea.value='Preserve this edited draft.';
+        locked=true;await tab.api.conversationController.request('thread/turns/list',{threadId:'editor-owner'});await flushUi();
+        expect(send.disabled).toBe(true);
+        expect(form.querySelector('[data-edit-status]').textContent).toContain('another Codex app or CLI');
+        form.dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));await flushUi();
+        expect(textarea.value).toBe('Preserve this edited draft.');expect(textarea.disabled).toBe(false);
+        expect(tab.calls.some(call=>['thread/revert','thread/resume','turn/start'].includes(call.method))).toBe(false);
+        expect(tab.document.querySelector('#conversation').textContent).toContain('Answer 0');
+        locked=false;await tab.api.conversationController.request('thread/turns/list',{threadId:'editor-owner'});await flushUi();
+        expect(send.disabled).toBe(false);expect(form.querySelector('[data-edit-status]').hidden).toBe(true);
+        send.click();await flushUi();
+        expect(tab.calls.filter(call=>call.method==='thread/revert')).toHaveLength(1);
+        expect(tab.calls.find(call=>call.method==='turn/start').params.input).toEqual([{type:'text',text:'Preserve this edited draft.'}]);
+      }finally{tab.dom.window.close()}
+    },30000);
+
+    test(`${transport} explains a newly running turn in an open editor without reverting history`,async()=>{
+      const tab=await createTab(transport,'editor-running',historyRpcResult);
+      try{
+        tab.api.syncTurnSnapshot(historyTurn(0));
+        const bubble=tab.document.querySelector('[data-item-id="user-0"]');bubble.querySelector('[data-edit-message]').click();
+        const form=bubble.querySelector('form'),textarea=form.querySelector('textarea'),send=form.querySelector('[type="submit"]');
+        textarea.value='Keep this draft while the turn runs.';
+        tab.api.notify('turn/started',{threadId:'editor-running',turn:{id:'new-running-turn',status:'inProgress',items:[]}});
+        expect(send.disabled).toBe(true);
+        expect(form.querySelector('[data-edit-status]').textContent).toContain('Cannot edit messages while this conversation is running.');
+        form.dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));await flushUi();
+        expect(textarea.value).toBe('Keep this draft while the turn runs.');
+        expect(tab.calls.some(call=>['thread/revert','thread/resume','turn/start'].includes(call.method))).toBe(false);
+        tab.api.notify('turn/completed',{threadId:'editor-running',turn:{id:'new-running-turn',status:'completed',items:[]}});
+        expect(send.disabled).toBe(false);expect(form.querySelector('[data-edit-status]').hidden).toBe(true);
+      }finally{tab.dom.window.close()}
+    },30000);
+
     test(`${transport} disables editing interjections after completion, failure, interruption and refresh`,async()=>{
       const turn={...historyTurn(0),items:[
         ...historyTurn(0).items,
@@ -1438,6 +1507,10 @@ describe('conversation history pagination',()=>{
       expect(tab.document.querySelector('#conversation').textContent).toContain('Answer 1');
       expect(tab.document.querySelector('.user-message-editor textarea').value).toBe('Keep this edit.');
       expect(tab.document.querySelector('.user-message-editor textarea').disabled).toBe(false);
+      const status=tab.document.querySelector('[data-edit-status]');
+      expect(status.hidden).toBe(false);expect(status.textContent).toBe('Could not save a local recovery copy');
+      tab.dom.window.__codexWebuiI18n.setPreference('zh-CN');
+      expect(status.textContent).toBe('无法保存本地恢复副本');
     }finally{tab.dom.window.close()}
   },30000);
 

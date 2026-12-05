@@ -115,7 +115,7 @@ const icons = {
   tool:codexIcon('wrench'),
   check:codexIcon('check'),
 };
-const {renderUserMessageActions, renderAssistantMessageActions, createActivityGroup, addActivity, disposeActivity, syncWorkedForDivider, turnDurationMs, syncMessageActionAvailability, setApprovalWaiting, updateActivitySummary}=createConversationPresentation({state, $, t, profileStorage, shortPath, imageCwd, activeTurnId, canEditUserMessage, submitEditedUserMessage, restoreSubmittedInput, discardSubmittedInput, forkConversationAt, toast, icons, reviewLineHtml, escapeHtml});
+const {renderUserMessageActions, renderAssistantMessageActions, createActivityGroup, addActivity, disposeActivity, syncWorkedForDivider, turnDurationMs, syncMessageActionAvailability, setUserMessageEditState, setApprovalWaiting, updateActivitySummary}=createConversationPresentation({state, $, t, profileStorage, shortPath, imageCwd, activeTurnId, canEditUserMessage, userMessageEditBlockReason, submitEditedUserMessage, restoreSubmittedInput, discardSubmittedInput, forkConversationAt, toast, icons, reviewLineHtml, escapeHtml});
 const conversationView=createConversationView({
   root:$('#conversation'),caches:state,cwd:imageCwd,translate:t,userActions:renderUserMessageActions,
   assistantActions:renderAssistantMessageActions,createActivity:createActivityGroup,paintActivity:addActivity,
@@ -846,6 +846,11 @@ function canEditUserMessage(node){
   const entity=conversationStore.lookup(turnId,itemId);
   return ![...conversationStore.state.submissions.values()].some(record=>record.key===entity?.key&&record.kind==='steer');
 }
+function userMessageEditBlockReason(turn){
+  if(composerInputLocked())return t(threadInputStatus.checking?'Checking conversation access…':THREAD_INPUT_LOCKED_MESSAGE);
+  if(activeTurnId())return t('Cannot edit messages while this conversation is running.');
+  return canEditUserMessage(turn)?'':t(UNSAFE_MESSAGE_EDIT);
+}
 async function revertEditedThread(threadId,turnId,itemId,isCurrent,assertEditable){
   const resume=async()=>{await resumeActiveThread();if(!isCurrent())throw transportSwitchError()};
   const revert=()=>{assertEditable();return rpc('thread/revert',{threadId,beforeTurnId:turnId,beforeUserMessageId:itemId})};
@@ -874,20 +879,20 @@ function discardSubmittedInput(clientId){
   if(!activeTurnId())ingestConversation({type:'discardSubmission',clientUserMessageId:clientId});
 }
 async function submitEditedUserMessage(turn,text){
-  if(composerInputLocked())return;
   const threadId=state.active?.id,turnId=turn.dataset.turnId,itemId=turn.dataset.itemId,form=turn.querySelector('.user-message-editor');
-  if(!threadId||!turnId||!text||activeTurnId()||form?.getAttribute('aria-busy')==='true')return;
-  if(!canEditUserMessage(turn)){toast(t(UNSAFE_MESSAGE_EDIT),5200);return}
+  if(!threadId||!turnId||!text||form?.getAttribute('aria-busy')==='true')return;
+  const blocked=userMessageEditBlockReason(turn);
+  if(blocked){setUserMessageEditState(turn);toast(blocked,5200);return}
   const requestId=conversationRequestGate.next();
   const clientUserMessageId=createClientUserMessageId(),editContext=conversationStore.context();
   let reverted=false;
-  form?.setAttribute('aria-busy','true');for(const button of form?.querySelectorAll('button')||[])button.disabled=true;
-  const textarea=form?.querySelector('textarea');if(textarea)textarea.disabled=true;
+  setUserMessageEditState(turn,{busy:true,error:''});
   try{
     const isCurrent=()=>state.active?.id===threadId&&conversationRequestGate.isCurrent(requestId);
     const assertEditable=()=>{
       if(!isCurrent())throw transportSwitchError();
-      if(activeTurnId()||!canEditUserMessage(turn)||turn.dataset.itemId!==itemId)throw new Error(t(UNSAFE_MESSAGE_EDIT));
+      const reason=userMessageEditBlockReason(turn);
+      if(reason||turn.dataset.itemId!==itemId)throw new Error(reason||t(UNSAFE_MESSAGE_EDIT));
     };
     // Save the replacement before the destructive revert, without tying this
     // recovery copy to the turn that is about to be retired.
@@ -913,9 +918,10 @@ async function submitEditedUserMessage(turn,text){
   }catch(error){
     if(!reverted&&isExplicitRejection(error))submissionJournal.remove(editContext,clientUserMessageId);
     if(state.active?.id!==threadId||!conversationRequestGate.isCurrent(requestId))return;
-    if(turn.isConnected){form?.removeAttribute('aria-busy');for(const button of form?.querySelectorAll('button')||[])button.disabled=false;if(textarea)textarea.disabled=false}
+    const message=error?.silentTransportSwitch?t('Connection changed. Check the conversation before retrying this edit.'):t(threadInputErrorMessage(error)||'Could not edit this message');
+    if(turn.isConnected)setUserMessageEditState(turn,{busy:false,error:message});
     else{const prompt=$('#prompt');prompt.value=text;resizePrompt()}
-    if(!error?.silentTransportSwitch)toast(t(error?.message||'Could not edit this message'),4200);
+    toast(message,5200);
   }
 }
 

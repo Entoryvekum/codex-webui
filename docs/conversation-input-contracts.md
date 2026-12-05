@@ -72,6 +72,13 @@ submission. The same client input ID survives reset and submission, so slow or
 failed retained-history reads cannot silently block or duplicate the edit.
 Uncertain outcomes keep the recovery copy and never resend it on refresh.
 
+An open message editor reflects changes in ownership and turn activity. A
+blocked edit keeps its draft and shows the reason beside the Send button;
+becoming editable again enables submission without reopening the editor.
+Pending submissions show progress, and failures retain a visible error until
+the user changes the draft or retries. Background history reads do not erase
+the error. These indicators never bypass edit validation or retry a request.
+
 Side-agent cards use current thread activity, not historical spawn/interact or
 collaboration-tool completion as execution status. While the side-task panel is
 selected, parent reconciliation refreshes child activity at most every 2.5s in

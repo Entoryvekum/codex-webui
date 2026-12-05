@@ -7,7 +7,7 @@ import { createActivityOutputs } from './activity-outputs.js';
 
 // Content and interaction presenters. All arguments are view caches, display
 // helpers, or explicit user-action callbacks; no protocol merging occurs here.
-export function createConversationPresentation({state, $, t, profileStorage, shortPath, imageCwd, activeTurnId, canEditUserMessage, submitEditedUserMessage, restoreSubmittedInput, discardSubmittedInput, forkConversationAt, toast, icons, reviewLineHtml, escapeHtml}) {
+export function createConversationPresentation({state, $, t, profileStorage, shortPath, imageCwd, activeTurnId, canEditUserMessage, userMessageEditBlockReason, submitEditedUserMessage, restoreSubmittedInput, discardSubmittedInput, forkConversationAt, toast, icons, reviewLineHtml, escapeHtml}) {
 const activityOutputs=createActivityOutputs(renderActivityOutput),motionRequests=new WeakMap();
 function formatWorkedDuration(durationMs){if(!Number.isFinite(durationMs)||durationMs<0)return null;const seconds=Math.floor(durationMs/1000);if(seconds<=60)return null;const minutes=Math.floor(seconds/60),rest=seconds%60;return rest?`${minutes}m ${rest}s`:`${minutes}m`}
 function turnDurationMs(turn={}){if(Number.isFinite(turn.durationMs))return turn.durationMs;if(Number.isFinite(turn.startedAt)&&Number.isFinite(turn.completedAt))return Math.max(0,(turn.completedAt-turn.startedAt)*1000);if(Number.isFinite(turn.startedAtMs)&&Number.isFinite(turn.completedAtMs))return Math.max(0,turn.completedAtMs-turn.startedAtMs);return undefined}
@@ -23,9 +23,45 @@ function syncMessageActionAvailability(){
     button.disabled=busy||!safe;
     if(edit)button.title=t(safe?'Edit':UNSAFE_MESSAGE_EDIT);
   }
+  for(const turn of document.querySelectorAll('.user-turn.editing'))syncUserMessageEditor(turn);
+}
+function syncUserMessageEditor(turn){
+  const form=turn.querySelector('.user-message-editor');if(!form)return;
+  const busy=form.getAttribute('aria-busy')==='true',reason=userMessageEditBlockReason(turn);
+  const textarea=form.querySelector('textarea'),status=form.querySelector('[data-edit-status]');
+  const message=busy?t('Sending edited message…'):reason||form.dataset.error||'';
+  textarea.disabled=busy;
+  form.querySelector('.user-message-edit-submit').disabled=busy||Boolean(reason)||!textarea.value.trim();
+  form.querySelector('.user-message-edit-cancel').disabled=busy;
+  status.hidden=!message;status.textContent=message;
+  status.classList.toggle('error',!busy&&Boolean(reason||form.dataset.error));
+}
+function setUserMessageEditState(turn,{busy,error}={}){
+  const form=turn.querySelector('.user-message-editor');if(!form)return;
+  if(busy!==undefined){if(busy)form.setAttribute('aria-busy','true');else form.removeAttribute('aria-busy')}
+  if(error!==undefined){if(error)form.dataset.error=error;else delete form.dataset.error}
+  syncUserMessageEditor(turn);
 }
 function cancelUserMessageEdit(turn){turn.classList.remove('editing');turn.querySelector('.user-message-editor')?.remove();turn.querySelector('.message-action-button')?.focus()}
-function beginUserMessageEdit(turn){if(activeTurnId()||!state.active?.id||!canEditUserMessage(turn))return;for(const other of document.querySelectorAll('.user-turn.editing'))cancelUserMessageEdit(other);const text=turn.querySelector('.user-message')?.textContent||'',form=document.createElement('form');form.className='user-message-editor';form.innerHTML='<textarea aria-label="Edit message" rows="1"></textarea><div class="user-message-editor-actions"><button type="button" class="user-message-edit-cancel">Cancel</button><button type="submit" class="user-message-edit-submit">Send</button></div>';const textarea=form.querySelector('textarea');textarea.value=text;const resize=()=>{textarea.style.height='auto';textarea.style.height=Math.min(260,textarea.scrollHeight)+'px'};textarea.oninput=resize;textarea.onkeydown=event=>{if(event.key==='Escape'){event.preventDefault();cancelUserMessageEdit(turn)}else if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();form.requestSubmit()}};form.querySelector('.user-message-edit-cancel').onclick=()=>cancelUserMessageEdit(turn);form.onsubmit=event=>{event.preventDefault();submitEditedUserMessage(turn,textarea.value.trim())};turn.append(form);turn.classList.add('editing');requestAnimationFrame(()=>{resize();textarea.focus();textarea.setSelectionRange(textarea.value.length,textarea.value.length)})}
+function beginUserMessageEdit(turn){
+  if(activeTurnId()||!state.active?.id||!canEditUserMessage(turn))return;
+  for(const other of document.querySelectorAll('.user-turn.editing'))cancelUserMessageEdit(other);
+  const text=turn.querySelector('.user-message')?.textContent||'',form=document.createElement('form');
+  form.className='user-message-editor';
+  form.innerHTML='<textarea aria-label="Edit message" rows="1"></textarea><div class="user-message-edit-status" data-edit-status role="status" hidden></div><div class="user-message-editor-actions"><button type="button" class="user-message-edit-cancel">Cancel</button><button type="submit" class="user-message-edit-submit">Send</button></div>';
+  const textarea=form.querySelector('textarea');textarea.value=text;
+  const resize=()=>{textarea.style.height='auto';textarea.style.height=Math.min(260,textarea.scrollHeight)+'px'};
+  textarea.oninput=()=>{delete form.dataset.error;resize();syncUserMessageEditor(turn)};
+  textarea.onkeydown=event=>{
+    if(form.getAttribute('aria-busy')==='true')return;
+    if(event.key==='Escape'){event.preventDefault();cancelUserMessageEdit(turn)}
+    else if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();form.requestSubmit()}
+  };
+  form.querySelector('.user-message-edit-cancel').onclick=()=>cancelUserMessageEdit(turn);
+  form.onsubmit=event=>{event.preventDefault();void submitEditedUserMessage(turn,textarea.value.trim())};
+  turn.append(form);turn.classList.add('editing');syncUserMessageEditor(turn);
+  requestAnimationFrame(()=>{resize();textarea.focus();textarea.setSelectionRange(textarea.value.length,textarea.value.length)});
+}
 function renderUserMessageActions(turn,item,turnId){
   turn.dataset.turnId=turnId;turn.dataset.itemId=item.id;
   const local=String(item.id).startsWith('local-'),persisted=!local&&turnId!=='optimistic';
@@ -124,5 +160,5 @@ function addActivity(item,activity,id=activityItemId(item)){const data=summarize
 
 function setApprovalWaiting(group,itemId,waiting){if(!group)return;const row=itemId?group.querySelector(`[data-item-id="${CSS.escape(itemId)}"]`):null,summary=group.querySelector('.activity-summary-copy');group.classList.toggle('waiting-approval',waiting);if(waiting){summary.textContent='Waiting for approval';summary.classList.remove('loading-shimmer');if(row){row.querySelector('.activity-name')?.classList.remove('loading-shimmer');state.motion.get(row)?.pause()}}else{if(row){const item=state.activityItems.get(group.closest('[data-turn-id]')?.dataset.turnId)?.get(String(itemId)),active=item&&summarizeActivity(item).active;row.querySelector('.activity-name')?.classList.toggle('loading-shimmer',Boolean(active));if(active)state.motion.get(row)?.play();else state.motion.get(row)?.pause()}updateActivitySummary(group)}}
 
-return {renderUserMessageActions, renderAssistantMessageActions, createActivityGroup, addActivity, disposeActivity, syncWorkedForDivider, turnDurationMs, syncMessageActionAvailability, setApprovalWaiting, updateActivitySummary};
+return {renderUserMessageActions, renderAssistantMessageActions, createActivityGroup, addActivity, disposeActivity, syncWorkedForDivider, turnDurationMs, syncMessageActionAvailability, setUserMessageEditState, setApprovalWaiting, updateActivitySummary};
 }

@@ -7,6 +7,43 @@ import { LiveSessionStore, parseRollout } from "../live-session-service.js";
 const line = (type: string, payload: any, timestamp = "2026-08-11T06:26:25.000Z") => JSON.stringify({ timestamp, type, payload }) + "\n";
 
 describe('cursor-based live changes',()=>{
+  test('paginated logs keep native item IDs and order instead of inventing tools from raw model calls',()=>{
+    const canonical=(item:any)=>line('event_msg',{type:'item_completed',turn_id:'turn',item,started_at_ms:1000,completed_at_ms:1100});
+    const state=parseRollout(
+      line('session_meta',{history_mode:'paginated'})+line('event_msg',{type:'task_started',turn_id:'turn'})
+      +canonical({type:'UserMessage',id:'user',content:[{type:'text',text:'Inspect the example.'}]})
+      +canonical({type:'AgentMessage',id:'reply',phase:'commentary',content:[{type:'Text',text:'Inspecting.'}]})
+      +line('response_item',{type:'message',id:'reply',role:'assistant',phase:'commentary',content:[{type:'output_text',text:'Inspecting.'}]})
+      +line('response_item',{type:'custom_tool_call',id:'raw-wrapper',call_id:'raw-call',input:'const r=await tools.exec_command({cmd:"echo example"}); text(r);'})
+      +canonical({type:'CommandExecution',id:'native-exec-a',command:['/bin/bash','-lc','echo example'],cwd:'file:///tmp/project',status:'completed',aggregated_output:'example\n',exit_code:0,duration:{secs:1,nanos:250000000}})
+      +canonical({type:'CommandExecution',id:'native-exec-b',command:['pwd'],cwd:'file:///tmp/project',status:'completed',aggregated_output:'/tmp/project\n',exit_code:0})
+      +line('response_item',{type:'custom_tool_call_output',call_id:'raw-call',output:'Script completed\nOutput:\nexample\n'})
+      +canonical({type:'Reasoning',id:'native-thinking',summary_text:[],raw_content:[]})
+      +canonical({type:'UserMessage',id:'interjection',content:[{type:'text',text:'Keep this change local.'}]})
+      +canonical({type:'FileChange',id:'native-patch',status:'completed',changes:{'/tmp/project/example.txt':{type:'update',unified_diff:'@@ -1 +1 @@\n-old\n+new\n',move_path:null}}})
+      +canonical({type:'ContextCompaction',id:'compaction'})
+    );
+    expect(state.turn.items.map((item:any)=>item.id)).toEqual(['user','reply','native-exec-a','native-exec-b','native-thinking','interjection','native-patch','compaction']);
+    expect(state.turn.items[1]).toMatchObject({type:'agentMessage',text:'Inspecting.'});
+    expect(state.turn.items[2]).toMatchObject({type:'commandExecution',command:'echo example',cwd:'/tmp/project',durationMs:1250,startedAtMs:1000,completedAtMs:1100});
+    expect(state.turn.items[4]).toMatchObject({type:'reasoning',summary:[],content:[]});
+    expect(state.turn.items[6].changes[0]).toMatchObject({path:'/tmp/project/example.txt',kind:{type:'update'},diff:'@@ -1 +1 @@\n-old\n+new\n'});
+  });
+
+  test('canonical command updates keep their original position and produce only changed native identities',()=>{
+    const directory=mkdtempSync(join(tmpdir(),'codex-canonical-live-')),path=join(directory,'rollout.jsonl'),store=new LiveSessionStore();
+    const command=(status:string,output:string)=>line('event_msg',{type:'item_completed',turn_id:'turn',item:{type:'CommandExecution',id:'native-command',command:['sleep','1'],status,aggregated_output:output}});
+    try{
+      writeFileSync(path,line('session_meta',{history_mode:'paginated'})+line('event_msg',{type:'task_started',turn_id:'turn'})+command('in_progress',''));
+      const initial=store.readChanges(path,null);expect(initial.turn.items[0]).toMatchObject({id:'native-command',status:'inProgress'});
+      appendFileSync(path,line('event_msg',{type:'item_completed',turn_id:'turn',item:{type:'UserMessage',id:'later-input',content:[{type:'text',text:'A follow-up.'}]}})+command('completed','Finished.'));
+      const changed=store.readChanges(path,initial.cursor);
+      expect(changed.turn.items.map((item:any)=>item.id)).toEqual(['native-command','later-input']);
+      expect(changed.turn.items[0]).toMatchObject({status:'completed',aggregatedOutput:'Finished.'});
+      expect(store.readChanges(path,changed.cursor).turn.items).toEqual([]);
+    }finally{rmSync(directory,{recursive:true,force:true})}
+  });
+
   const begin=(turn='turn')=>line('event_msg',{type:'task_started',turn_id:turn});
   const message=(id:string,text:string)=>line('response_item',{type:'message',id,role:'assistant',phase:'commentary',content:[{type:'output_text',text}]});
   test('unchanged polls omit old content and changed polls send just updated or new items',()=>{

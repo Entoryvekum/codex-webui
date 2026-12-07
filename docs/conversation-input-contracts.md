@@ -48,6 +48,14 @@ to a browser context and provider-checked on the bridge; no additional logs or
 database records are written. Server readers retain at most 16 visited logs,
 and metadata restoration never clones the active turn's full output.
 
+Paginated rollouts expose the native timeline through `event_msg.item_completed`.
+Their live reader preserves those item IDs and first-record order, including
+empty reasoning, file changes, compaction and interjections. Raw `response_item`
+model calls are not additional timeline items: a wrapper can execute multiple
+native commands or patches whose IDs differ. The legacy raw-event reader remains
+for older, nonpaginated logs. Deploying this reader fix requires reopening the
+page to discard synthetic items accumulated by the previous reader.
+
 For an unloaded app-server, a synthetic interrupted turn without completion
 details may describe a CLI that is still running elsewhere. The bridge corrects
 only the matching active rollout turn when a live Codex writer owns that log

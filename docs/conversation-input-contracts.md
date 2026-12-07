@@ -72,6 +72,15 @@ submission. The same client input ID survives reset and submission, so slow or
 failed retained-history reads cannot silently block or duplicate the edit.
 Uncertain outcomes keep the recovery copy and never resend it on refresh.
 
+The journal keeps existing localStorage copies and falls back to IndexedDB when
+localStorage writes fail. Opening a thread preloads only that profile/thread's
+fallback copies before restoring the journal. An edit awaits the IndexedDB
+transaction's commit, not just a successful `put`, before calling revert.
+Per-input operations serialize writes and removals, so an earlier asynchronous
+write cannot resurrect a discarded or confirmed input. Confirmation and explicit
+discard remove both copies; unconfirmed text and unrelated site data are never
+evicted to make room. Quota and denied-storage errors have separate messages.
+
 An open message editor reflects changes in ownership and turn activity. A
 blocked edit keeps its draft and shows the reason beside the Send button;
 becoming editable again enables submission without reopening the editor.

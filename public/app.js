@@ -3,6 +3,7 @@ import { createConversationDiagnostics } from './conversation/diagnostics.js';
 import { mountConversationDiagnostics } from './conversation/diagnostics-view.js';
 import { createConversationStore } from './conversation/store.js';
 import { createSubmissionJournal } from './conversation/submission-journal.js';
+import { createSubmissionBackup, recoveryStorageErrorMessage } from './conversation/submission-backup.js';
 import { createConversationController, isExplicitRejection } from './conversation/controller.js';
 import { historyEvent, snapshotEvent } from './conversation/events.js';
 import { createConversationView } from './conversation/view.js';
@@ -63,7 +64,7 @@ let sideTaskRead=null,sideTaskReadAt=0;
 const state = { ws:null, events:null, transport:'connecting', wsFallbackTimer:null, rpcId:1, pending:new Map(), threads:[], active:null, speed:profileStorage.getItem('codex-webui-speed')||'default', fastModeEnabled:true, models:[], selectedModel:'', approvalModels:[], approvalModel:profileStorage.getItem('codex-webui-approval-model')||'', workspaceContext:null, projectless:false, composerMode:'local', planMode:false, permissionMode:preferredPermissionMode, permissionProfiles:[], permissionVisibility:{autoReview:profileStorage.getItem('codex-webui-permission-auto-review')==='true',fullAccess:profileStorage.getItem('codex-webui-permission-full-access')!=='false'}, goalMode:false, backgroundAgentsVisible:false, cloudStartingState:null, placeholderText:null, composerMentions:[], history:null, tokenUsage:new Map(), items:new Map(), turns:new Map(), activities:new Map(), activityItems:new Map(), sideTasks:new Map(), dividers:new Map(), changes:new Map(), requestCards:new Map(), pendingServerRequests:new Map(), motion:new Map(), turnDiffs:new Map(), activeReview:null, account:null, accountUsage:null, connected:false, everConnected:false, recovering:false, followConversationOutput:true, config:{home:'',defaultCwd:'',profile:codexProfile} };
 const conversationDiagnostics=createConversationDiagnostics();
 const threadActivities=createThreadActivityTracker();
-const submissionJournal=createSubmissionJournal({storage:()=>globalThis.localStorage,profile:codexProfile,onError:()=>toast(t('Could not save a local recovery copy'),5200)});
+const submissionJournal=createSubmissionJournal({storage:()=>globalThis.localStorage,backup:createSubmissionBackup(),profile:codexProfile,onError:error=>toast(t(recoveryStorageErrorMessage(error)),5200)});
 const conversationStore=createConversationStore({profile:codexProfile},{diagnostics:conversationDiagnostics,submissionJournal});
 const restoredReasoningTokens=new Map();
 const conversationController=createConversationController({
@@ -655,6 +656,8 @@ async function openThread(id,fallbackSummary=null){
   const requestId=conversationRequestGate.next(),listedSummary=state.threads.find(thread=>thread.id===id),summary=listedSummary||fallbackSummary;
   const deferred=Boolean(fallbackSummary&&!listedSummary),history=createConversationHistory(id);
   try{
+    const preparing=submissionJournal.prepare({threadId:id});
+    if(preparing){await preparing;if(!conversationRequestGate.isCurrent(requestId))return false}
     if(!deferred){activateConversation({...summary,id},history);history.loading=true;renderConversationHistoryControl()}
     const modelVersion=modelSettings.beginRead(),result=await rpc('thread/read',{threadId:id,includeTurns:false});
     if(!conversationRequestGate.isCurrent(requestId))return false;
@@ -896,8 +899,8 @@ async function submitEditedUserMessage(turn,text){
     };
     // Save the replacement before the destructive revert, without tying this
     // recovery copy to the turn that is about to be retired.
-    if(submissionJournal.write(editContext,{clientUserMessageId,input:[{type:'text',text}],kind:'start',status:'awaiting-confirmation'})!==true){
-      throw new Error(t('Could not save a local recovery copy'));
+    if(await submissionJournal.persist(editContext,{clientUserMessageId,input:[{type:'text',text}],kind:'start',status:'awaiting-confirmation'})!==true){
+      throw new Error(t(recoveryStorageErrorMessage(submissionJournal.lastError())));
     }
     const result=await revertEditedThread(threadId,turnId,itemId,isCurrent,assertEditable);
     reverted=true;

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
+import { IDBFactory } from 'fake-indexeddb';
 
 // Execute the real browser entrypoint in two independent DOMs. Only animation
 // and terminal libraries are stubbed; event routing and rendering are real.
@@ -16,11 +17,12 @@ if(!build.success)throw new Error(`UI test build failed: ${build.logs.join('\n')
 const source=await build.outputs[0].text();
 const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
 
-async function createTab(transport:string,threadId:string,handleRpc?:(payload:any)=>any,tabOptions:{storage?:Record<string,string>;storageQuota?:number;profile?:string;thread?:string;restoreThread?:boolean;account?:()=>Promise<Response>;approvalModelRouting?:boolean;resizeObserver?:any;files?:(url:URL)=>Response|Promise<Response>}={}){
+async function createTab(transport:string,threadId:string,handleRpc?:(payload:any)=>any,tabOptions:{storage?:Record<string,string>;storageQuota?:number;indexedDB?:any;profile?:string;thread?:string;restoreThread?:boolean;account?:()=>Promise<Response>;approvalModelRouting?:boolean;resizeObserver?:any;files?:(url:URL)=>Response|Promise<Response>}={}){
   const url=new URL('http://codex-webui.test/');if(tabOptions.profile)url.searchParams.set('profile',tabOptions.profile);
   if(tabOptions.thread)url.searchParams.set('thread',tabOptions.thread);
   const dom=new JSDOM(html,{url:url.href,runScripts:'outside-only',storageQuota:tabOptions.storageQuota});
   const window=dom.window as any,calls:any[]=[];
+  if(tabOptions.indexedDB)window.indexedDB=tabOptions.indexedDB;
   let socket:any,events:any;
   const rpcResult=async(payload:any)=>{
     calls.push(payload);
@@ -1481,6 +1483,61 @@ describe('sidebar session activity',()=>{
 });
 
 describe('conversation history pagination',()=>{
+  for(const transport of ['ws','sse'])test(`${transport} never reverts if switching conversations while the edit backup is committing`,async()=>{
+    const factory=new IDBFactory();let refreshed:any;
+    const tab=await createTab(transport,'backup-switch',historyRpcResult,{indexedDB:factory});
+    try{
+      const prototype=tab.dom.window.Storage.prototype,original=prototype.setItem;
+      prototype.setItem=function(key:string,value:string){if(key.startsWith('codex-webui-unconfirmed-input:'))throw new tab.dom.window.DOMException('Full','QuotaExceededError');return original.call(this,key,value)};
+      tab.api.syncTurnSnapshot(historyTurn(0));sendEditedMessage(tab,'history-0','Keep the old conversation edit.');
+      await tab.api.openThread('another-thread');await flushUi();
+      expect(tab.api.state.active.id).toBe('another-thread');
+      expect(tab.calls.some(call=>['thread/revert','thread/resume','turn/start'].includes(call.method))).toBe(false);
+      refreshed=await createTab(transport,'backup-switch',historyRpcResult,{indexedDB:factory});
+      await refreshed.api.openThread('backup-switch');await flushUi();
+      expect(refreshed.document.querySelector('.pending-user-turn').textContent).toContain('Keep the old conversation edit.');
+    }finally{refreshed?.dom.window.close();tab.dom.window.close()}
+  },30000);
+
+  for(const transport of ['ws','sse'])test(`${transport} saves a short edit to IndexedDB before reverting when localStorage is full`,async()=>{
+    const factory=new IDBFactory();let release:any,refreshed:any;
+    const tab=await createTab(transport,'backup-edit',payload=>payload.method==='thread/revert'?new Promise(resolve=>{release=()=>resolve(rpcReply(payload,{thread:{id:'backup-edit',canAcceptDirectInput:true,turns:[]}}))}):historyRpcResult(payload),{indexedDB:factory});
+    try{
+      const prototype=tab.dom.window.Storage.prototype,original=prototype.setItem;
+      prototype.setItem=function(key:string,value:string){if(key.startsWith('codex-webui-unconfirmed-input:'))throw new tab.dom.window.DOMException('Full','QuotaExceededError');return original.call(this,key,value)};
+      tab.api.syncTurnSnapshot(historyTurn(0));tab.api.syncTurnSnapshot(historyTurn(1));
+      const {form}=sendEditedMessage(tab,'history-1','十几个字的修改。');
+      expect(tab.calls.some(call=>call.method==='thread/revert')).toBe(false);
+      expect(form.getAttribute('aria-busy')).toBe('true');
+      for(let i=0;i<100&&!release;i++){await Bun.sleep(1);await flushUi()}
+      expect(typeof release).toBe('function');
+      refreshed=await createTab(transport,'backup-edit',historyRpcResult,{indexedDB:factory});
+      await refreshed.api.openThread('backup-edit');await flushUi();
+      expect(refreshed.document.querySelector('.pending-user-turn').textContent).toContain('十几个字的修改。');
+      expect(refreshed.calls.some(call=>['thread/revert','thread/resume','turn/start'].includes(call.method))).toBe(false);
+      expect(tab.document.querySelector('#toast').textContent).not.toContain('Could not save');
+      release();await flushUi();
+      expect(tab.calls.filter(call=>call.method==='turn/start')).toHaveLength(1);
+      expect(tab.calls.find(call=>call.method==='turn/start').params.input).toEqual([{type:'text',text:'十几个字的修改。'}]);
+    }finally{release?.();refreshed?.dom.window.close();tab.dom.window.close()}
+  },30000);
+
+  for(const transport of ['ws','sse'])test(`${transport} keeps history intact and explains blocked storage if both recovery stores fail`,async()=>{
+    const denied={open(){throw new DOMException('Denied','SecurityError')}};
+    const tab=await createTab(transport,'blocked-edit',historyRpcResult,{indexedDB:denied});
+    try{
+      const prototype=tab.dom.window.Storage.prototype,original=prototype.setItem;
+      prototype.setItem=function(key:string,value:string){if(key.startsWith('codex-webui-unconfirmed-input:'))throw new tab.dom.window.DOMException('Full','QuotaExceededError');return original.call(this,key,value)};
+      tab.api.syncTurnSnapshot(historyTurn(0));sendEditedMessage(tab,'history-0','Keep this short correction.');await flushUi();
+      expect(tab.calls.some(call=>['thread/revert','thread/resume','turn/start'].includes(call.method))).toBe(false);
+      const form=tab.document.querySelector('.user-message-editor');
+      expect(form.querySelector('textarea').value).toBe('Keep this short correction.');
+      expect(form.querySelector('textarea').disabled).toBe(false);
+      expect(form.querySelector('[data-edit-status]').textContent).toContain('Browser storage is blocked');
+      expect(tab.document.querySelector('#conversation').textContent).toContain('Answer 0');
+    }finally{tab.dom.window.close()}
+  },30000);
+
   for(const transport of ['ws','sse'])test(`${transport} saves an edited prompt before revert and restores it after a page refresh without sending`,async()=>{
     let release:any;
     const tab=await createTab(transport,'saved-edit',payload=>payload.method==='thread/revert'?new Promise(resolve=>{release=()=>resolve({type:'rpc/error',id:payload.id,error:'Cancelled test revert'})}):historyRpcResult(payload));

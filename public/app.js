@@ -1,4 +1,5 @@
 import { createBridgeTransport, transportSwitchError } from './bridge.js';
+import { mountPanelResize } from './panel-resize.js';
 import { createApprovalView } from './conversation/approvals-view.js';
 import { createConversationDiagnostics } from './conversation/diagnostics.js';
 import { mountConversationDiagnostics } from './conversation/diagnostics-view.js';
@@ -217,6 +218,14 @@ const terminalStates = {
   side: createTerminalState('sideTerminalHost', 'sidePanel'),
 };
 const contextUsageView = createContextUsageView({ root: $('#contextUsage'), translate: t });
+mountPanelResize({
+  root: $('#app'),
+  storage: profileStorage,
+  onResize: () => {
+    for (const terminalState of Object.values(terminalStates))
+      requestAnimationFrame(() => fitTerminal(terminalState));
+  },
+});
 const contextUsageMetadata = new Map();
 const filesPanel = createFilesPanel({
   root: $('#filesPanel'),

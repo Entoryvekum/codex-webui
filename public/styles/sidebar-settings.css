@@ -12,6 +12,7 @@
   transition: grid-template-columns var(--sidebar-motion-duration) var(--sidebar-motion-easing);
 }
 .sidebar {
+  position: relative;
   width: var(--sidebar-w);
   border-right: 0;
   box-shadow: none;
@@ -25,6 +26,57 @@
 }
 body.sidebar-hidden .sidebar > div {
   opacity: 0;
+}
+.panel-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  z-index: 5;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+.panel-resize-handle[data-resize-panel='left'] {
+  /* Keep the sidebar's vertical scrollbar available inside its own edge. */
+  right: -5px;
+}
+.panel-resize-handle[data-resize-panel='right'] {
+  left: 0;
+}
+.panel-resize-handle::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  background: transparent;
+  transition: background 120ms;
+}
+.panel-resize-handle[data-resize-panel='left']::after {
+  left: 0;
+}
+.panel-resize-handle:hover::after,
+.panel-resize-handle:focus-visible::after {
+  background: var(--app-text-tertiary);
+}
+.panel-resize-handle[aria-disabled='true'],
+body.sidebar-hidden .sidebar > .panel-resize-handle {
+  display: none;
+}
+body.resizing-panels,
+body.resizing-panels * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+body.resizing-panels .app-shell,
+body.resizing-panels .sidebar {
+  transition: none;
+}
+body.resizing-panels iframe {
+  pointer-events: none;
 }
 .sidebar-top {
   position: relative;
@@ -561,6 +613,7 @@ body.sidebar-hidden .sidebar > div {
 }
 @media (max-width: 720px) {
   .sidebar {
+    position: fixed;
     width: min(275px, calc(100vw - 32px));
     transform: translateX(-8px);
     opacity: 0;

@@ -58,10 +58,10 @@
 }
 body.side-panel-open,
 body.summary-panel-open {
-  --right-panel-w: 340px;
+  --right-panel-w: var(--right-panel-preferred-w, 340px);
 }
 body.review-split-open.side-panel-open {
-  --right-panel-w: min(40vw, 560px);
+  --right-panel-w: var(--right-panel-preferred-w, min(40vw, 560px));
 }
 body.bottom-panel-open {
   --bottom-panel-h: min(34vh, 300px);
@@ -735,6 +735,7 @@ body {
 }
 .side-panel,
 .summary-panel {
+  position: relative;
   grid-column: 3;
   grid-row: 2/4;
   min-width: 0;

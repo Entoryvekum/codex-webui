@@ -75,3 +75,8 @@ Run `bun run format` or `bun run format:check` for the refactored source modules
 The formatter scope excludes generated bundles, local configuration and private
 diagnostic artifacts. Offline unit tests include storage migration, native/legacy
 timeline contracts, edit recovery and transport delivery failures.
+
+`public/panel-resize.js` owns desktop sidebar sizing and profile-scoped width
+preferences. Separators support pointer capture, keyboard adjustments and a
+double-click reset. Viewport limits temporarily clamp the layout without
+overwriting the saved widths; mobile drawers and overlay panels keep their CSS sizing.

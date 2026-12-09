@@ -5,12 +5,12 @@
 `public/storage/index.js` assembles the browser stores. Callers use the owner of
 their data instead of writing arbitrary values through a global storage wrapper.
 
-| Owner | Contents | Retention and failure behavior |
-| --- | --- | --- |
-| `preferences.js` | Small profile settings and navigation choices | Synchronous localStorage with an in-memory fallback; failure cannot block navigation. |
-| `display-state.js` | Reasoning measurements and activity expansion preferences | IndexedDB, scoped by profile and thread. Four thread scopes are cached in memory. Expansion preferences keep the latest 1,000 entries per profile; measurements remain until their thread is deleted. |
-| `conversation/submission-journal.js` | Inputs not yet confirmed in native history | Retained until confirmation or explicit discard. Editing awaits a committed recovery copy before reverting. |
-| `database.js` | IndexedDB transactions | Writes resolve on transaction completion. Bounded open/transaction waits fail without claiming persistence. |
+| Owner                                | Contents                                                  | Retention and failure behavior                                                                                                                                                                        |
+| ------------------------------------ | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `preferences.js`                     | Small profile settings and navigation choices             | Synchronous localStorage with an in-memory fallback; failure cannot block navigation.                                                                                                                 |
+| `display-state.js`                   | Reasoning measurements and activity expansion preferences | IndexedDB, scoped by profile and thread. Four thread scopes are cached in memory. Expansion preferences keep the latest 1,000 entries per profile; measurements remain until their thread is deleted. |
+| `conversation/submission-journal.js` | Inputs not yet confirmed in native history                | Retained until confirmation or explicit discard. Editing awaits a committed recovery copy before reverting.                                                                                           |
+| `database.js`                        | IndexedDB transactions                                    | Writes resolve on transaction completion. Bounded open/transaction waits fail without claiming persistence.                                                                                           |
 
 Legacy display values migrate in batches. A committed, exact copy is required
 before removing each unchanged localStorage value. Existing IndexedDB values are
@@ -57,3 +57,21 @@ effects and navigation; they do not duplicate the mutation or retry rules.
 Queue generations and in-flight starts belong to the same action owner. Reset
 invalidates local effects and permits the new conversation to reconcile without
 cancelling a request already sent to the old conversation.
+
+## Browser transport and presentation
+
+`public/bridge.js` owns WebSocket/SSE connections, RPC correlation, fallback,
+connection readiness and pending-request rejection. Losing WebSocket delivery
+rejects requests with an unknown outcome; it never replays mutations over SSE.
+`app.js` connects transport and application effects to the visible controls.
+
+`public/style.css` is an ordered entrypoint for seven stylesheet modules under
+`public/styles`. The order preserves existing cascade refinements: foundations,
+chrome, timeline, layout, composer, utilities, then sidebar/settings. Only exact
+earlier duplicate top-level rules were removed. Further visual changes belong
+in separate commits with their own layout verification.
+
+Run `bun run format` or `bun run format:check` for the refactored source modules.
+The formatter scope excludes generated bundles, local configuration and private
+diagnostic artifacts. Offline unit tests include storage migration, native/legacy
+timeline contracts, edit recovery and transport delivery failures.

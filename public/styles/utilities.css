@@ -1,0 +1,484 @@
+/* Composer permission surface and native side-panel utilities. */
+.permission-picker {
+  position: relative;
+  min-width: 0;
+}
+.permission-menu {
+  position: absolute;
+  left: 0;
+  bottom: 36px;
+  z-index: 45;
+  width: 296px;
+  padding: 6px;
+  border: 1px solid var(--app-border-default);
+  border-radius: 10px;
+  background: var(--app-panel);
+  color: var(--app-text);
+  box-shadow: var(--app-elevation-shadow);
+}
+.permission-menu[hidden] {
+  display: none;
+}
+.permission-options {
+  display: flex;
+  max-height: min(420px, calc(100dvh - 160px));
+  flex-direction: column;
+  overflow: auto;
+}
+.permission-option {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) 18px;
+  align-items: start;
+  gap: 8px;
+  padding: 9px;
+  border-radius: 8px;
+  text-align: left;
+  color: var(--app-text);
+}
+.permission-option:hover {
+  background: var(--app-hover);
+}
+.permission-option:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+.permission-option:disabled:hover {
+  background: transparent;
+}
+.permission-option-icon {
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  color: var(--app-text-secondary);
+}
+.permission-option-icon svg {
+  width: 16px;
+  height: 16px;
+}
+.permission-option-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.permission-option-copy strong {
+  font-size: 12px;
+  font-weight: 560;
+}
+.permission-option-copy small {
+  color: var(--app-text-tertiary);
+  font-size: 11px;
+  line-height: 15px;
+}
+.permission-option-check {
+  min-height: 18px;
+  color: var(--app-text);
+}
+.permission-option-check .icon-slot,
+.permission-option-check svg {
+  width: 15px;
+  height: 15px;
+}
+.confirm-dialog {
+  position: fixed;
+  inset: 0;
+  width: min(480px, calc(100vw - 28px));
+  max-height: calc(100dvh - 28px);
+  margin: auto;
+  padding: 0;
+  overflow: auto;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: var(--app-text);
+}
+.confirm-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.52);
+  backdrop-filter: blur(2px);
+}
+.confirm-card {
+  padding: 20px;
+  border: 1px solid var(--app-border-default);
+  border-radius: 14px;
+  background: var(--app-panel);
+  box-shadow: var(--app-elevation-shadow);
+}
+.confirm-head {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 10px;
+}
+.confirm-head > .icon-slot {
+  color: #e39b45;
+}
+.confirm-head strong {
+  font-size: 16px;
+  font-weight: 600;
+}
+.confirm-head p {
+  margin-top: 6px;
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+.permission-risk-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 18px 0;
+}
+.permission-risk-list > div {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 9px;
+  padding: 10px;
+  border: 1px solid var(--app-border-default);
+  border-radius: 9px;
+  background: var(--app-fog);
+}
+.permission-risk-list > div > span:last-child {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.permission-risk-list strong {
+  font-size: 12px;
+  font-weight: 560;
+}
+.permission-risk-list small {
+  color: var(--app-text-tertiary);
+  font-size: 11px;
+  line-height: 15px;
+}
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.confirm-actions button {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: var(--app-fog);
+  color: var(--app-text);
+}
+.confirm-actions button:hover {
+  background: var(--app-hover);
+}
+.confirm-actions .danger {
+  background: #f1f1ef;
+  color: #161616;
+  font-weight: 560;
+}
+.confirm-actions .danger:hover {
+  background: #fff;
+}
+.thread-delete-dialog {
+  width: min(400px, calc(100vw - 28px));
+}
+.thread-delete-dialog .confirm-head > .icon-slot {
+  color: var(--app-danger);
+}
+.thread-delete-dialog .confirm-actions {
+  margin-top: 20px;
+}
+.confirm-actions .thread-delete-confirm {
+  background: var(--app-danger);
+  color: #fff;
+}
+.confirm-actions .thread-delete-confirm:hover {
+  background: color-mix(in srgb, var(--app-danger) 88%, #000);
+}
+.files-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  background: var(--app-panel);
+}
+.files-panel[hidden] {
+  display: none;
+}
+.files-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--app-border-default);
+}
+.files-location {
+  flex: 1;
+  min-width: 0;
+}
+.files-location strong,
+.files-location small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.files-location small {
+  margin-top: 2px;
+  color: var(--app-text-tertiary);
+  font-size: 11px;
+}
+.files-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.files-list {
+  padding: 6px;
+}
+.files-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 5px;
+  text-align: left;
+  font-size: 12px;
+}
+.files-entry:hover,
+.files-entry:focus-visible {
+  background: var(--app-hover);
+}
+.files-entry .icon-slot {
+  flex-shrink: 0;
+  color: var(--app-text-secondary);
+}
+.files-entry span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.files-state {
+  padding: 24px 12px;
+  color: var(--app-text-tertiary);
+  font-size: 12px;
+  text-align: center;
+}
+.files-retry {
+  display: block;
+  margin: 0 auto;
+  font-size: 12px;
+  text-decoration: underline;
+}
+.files-preview-tools {
+  display: flex;
+  justify-content: space-between;
+  padding: 8px 12px;
+  font-size: 11px;
+  color: var(--app-text-tertiary);
+}
+.files-preview-tools a {
+  text-decoration: underline;
+}
+.files-preview {
+  margin: 0;
+  padding: 8px 12px;
+  font: 12px/1.6 var(--mono);
+  tab-size: 4;
+  white-space: pre;
+}
+.side-panel-terminal,
+.side-task-panel {
+  min-height: 0;
+  flex: 1;
+  background: var(--app-panel);
+}
+.side-panel-terminal[hidden],
+.side-task-panel[hidden] {
+  display: none;
+}
+.side-terminal-host {
+  height: 100%;
+  padding: 7px 8px;
+  background: var(--app-panel);
+}
+.side-task-panel {
+  overflow: auto;
+  padding: 8px;
+}
+.side-task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.side-task-empty {
+  padding: 26px 16px;
+  text-align: center;
+  color: var(--app-text-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+}
+.side-task-card {
+  text-decoration: none;
+  width: 100%;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: start;
+  padding: 10px;
+  border: 1px solid var(--app-border-default);
+  border-radius: 9px;
+  background: var(--app-fog);
+  color: var(--app-text);
+  text-align: left;
+}
+.side-task-card:hover {
+  background: var(--app-hover);
+}
+.side-task-card[aria-busy='true'] {
+  cursor: progress;
+  opacity: 0.72;
+}
+.side-task-card > .icon-slot {
+  width: 17px;
+  height: 17px;
+  color: var(--app-text-secondary);
+}
+.side-task-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.side-task-copy strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 560;
+}
+.side-task-copy small {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--app-text-tertiary);
+  font-size: 11px;
+  line-height: 15px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.side-task-status {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--app-text-tertiary);
+  font-size: 10px;
+  text-transform: capitalize;
+}
+.side-task-status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.side-task-status.running,
+.side-task-status.pendingInit {
+  color: #78aaf2;
+}
+.side-task-status.completed,
+.side-task-status.idle {
+  color: var(--app-success, #65a976);
+}
+.side-task-status.waitingOnApproval,
+.side-task-status.waitingOnUserInput {
+  color: var(--app-warning, #d7ae58);
+}
+.side-task-status.errored,
+.side-task-status.interrupted {
+  color: #d56b6b;
+}
+@media (max-width: 720px) {
+  .permission-menu {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: 112px;
+    width: auto;
+  }
+}
+.activity-output.file-change-output {
+  max-height: 280px;
+  margin: 4px 0 6px 22px;
+  padding: 0;
+  overflow: auto;
+  border: 1px solid var(--app-border-default);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--app-text) 5%, var(--app-main));
+  white-space: normal;
+}
+.file-change-progress {
+  padding: 10px;
+  color: var(--app-text-tertiary);
+  font: 12px/18px var(--mono);
+}
+.file-change-output-item + .file-change-output-item {
+  border-top: 1px solid var(--app-border-default);
+}
+.file-change-output-head {
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 9px;
+  color: var(--app-text);
+  font: 12px/18px var(--mono);
+}
+.file-change-output-head > .icon-slot,
+.file-change-output-head > .icon-slot svg {
+  width: 14px;
+  height: 14px;
+}
+.file-change-output-head > span:nth-child(2) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-change-output-head small {
+  margin-left: auto;
+  color: var(--app-text-tertiary);
+  font-size: 10px;
+  text-transform: capitalize;
+}
+.file-change-output-item pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-top: 1px solid var(--app-border-default);
+  overflow: auto;
+  color: var(--app-text);
+  font: 11px/17px var(--mono);
+  white-space: pre;
+}
+.file-change-inline-diff {
+  border-top: 1px solid var(--app-border-default);
+  overflow: auto;
+}
+.file-change-inline-hunk + .file-change-inline-hunk {
+  border-top: 1px solid var(--app-border-default);
+}
+.file-change-inline-diff .review-hunk-head {
+  font-size: 10px;
+  line-height: 17px;
+}
+.file-change-inline-diff .review-line {
+  grid-template-columns: 22px minmax(max-content, 1fr);
+  font-size: 11px;
+  line-height: 17px;
+}
+.file-change-inline-diff .review-line code {
+  padding-block: 0;
+}
+.file-change-activity .activity-result {
+  color: var(--app-text-tertiary);
+  transition: transform 0.16s;
+}
+.file-change-activity.expanded .activity-result {
+  transform: rotate(90deg);
+}

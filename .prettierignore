@@ -1,0 +1,6 @@
+node_modules
+.artifacts
+dist
+public/app.bundle.js
+bun.lock
+ecosystem.config.cjs

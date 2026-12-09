@@ -26,9 +26,20 @@ const BROWSER_RPC_METHODS = new Set([
   "turn/interrupt",
 ]);
 
+export const PUBLIC_STYLESHEETS = [
+  "/style.css",
+  "/styles/foundations.css",
+  "/styles/chrome.css",
+  "/styles/timeline.css",
+  "/styles/layout.css",
+  "/styles/composer.css",
+  "/styles/utilities.css",
+  "/styles/sidebar-settings.css",
+];
+
 const PUBLIC_ASSETS = new Set([
   "/index.html",
-  "/style.css",
+  ...PUBLIC_STYLESHEETS,
   "/favicon.svg",
   "/auth-bootstrap.js",
   "/i18n.js",

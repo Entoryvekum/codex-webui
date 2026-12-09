@@ -11,12 +11,20 @@ export function createActivityOutputs(paint) {
   return {
     update(row, out, item, data) {
       const previous = records.get(row);
-      records.set(row, { out, item, data, painted: previous?.out === out ? previous.painted : null });
+      records.set(row, {
+        out,
+        item,
+        data,
+        painted: previous?.out === out ? previous.painted : null,
+      });
     },
     sync(row, visible) {
       const record = records.get(row);
       if (!record) return;
-      if (!visible) { if (record.out.hasChildNodes()) release(record); return }
+      if (!visible) {
+        if (record.out.hasChildNodes()) release(record);
+        return;
+      }
       if (record.painted === record.item) return;
       paint(record.out, record.item, record.data);
       record.painted = record.item;

@@ -1,10 +1,22 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { createPasswordSession, createStoredPassword, isAllowedBrowserRpcMethod, isRequestAuthorized, parseCookieHeader, resolvePublicAsset, storedPasswordSessionSecret, verifyPasswordSession, verifyStoredPassword } from "../server-security.js";
+import { PUBLIC_STYLESHEETS, createPasswordSession, createStoredPassword, isAllowedBrowserRpcMethod, isRequestAuthorized, parseCookieHeader, resolvePublicAsset, storedPasswordSessionSecret, verifyPasswordSession, verifyStoredPassword } from "../server-security.js";
 
 describe("WebUI server security boundary", () => {
+  test("serves every stylesheet import through the same assets available before login", () => {
+    const publicDir = new URL("../public/", import.meta.url).pathname;
+    const css = readFileSync(join(publicDir, "style.css"), "utf8");
+    const imports = [...css.matchAll(/@import\s+['"]\.([^'"]+)['"]/g)].map(match => match[1]);
+    expect(imports).toHaveLength(7);
+    expect(PUBLIC_STYLESHEETS).toEqual(["/style.css", ...imports]);
+    for (const path of PUBLIC_STYLESHEETS) {
+      expect(resolvePublicAsset(path, publicDir)).toBe(realpathSync(join(publicDir, path)));
+    }
+    expect(resolvePublicAsset("/styles/unlisted.css", publicDir)).toBeNull();
+  });
+
   test("allows only the RPC methods used by the browser client", () => {
     expect(isAllowedBrowserRpcMethod('host/thread/activity')).toBe(true);
     for (const method of ["model/list", "permissionProfile/list", "account/rateLimits/read", "account/logout", "thread/list", "thread/read", "thread/resume", "thread/fork", "thread/revert", "thread/name/set", "thread/delete", "thread/queue/add", "thread/queue/list", "thread/queue/start", "thread/turns/list", "host/thread/live", "thread/start", "turn/start", "turn/steer", "turn/interrupt"]) {

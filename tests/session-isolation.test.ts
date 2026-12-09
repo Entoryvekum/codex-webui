@@ -60,6 +60,7 @@ async function createTab(transport:string,threadId:string,handleRpc?:(payload:an
   window.eval(source);
   for(let i=0;i<5;i++)await Promise.resolve();
   const api=window.__codexWebuiDebug;
+  if(tabOptions.indexedDB)for(let i=0;i<100&&api.state.transport!==transport;i++)await Bun.sleep(1);
   // Explicit frame boundaries keep the mocked transport deterministic.
   const notify=api.notify;api.notify=(...args:any[])=>{const result=notify(...args);api.flushConversationRender();return result};
   expect(api.state.transport).toBe(transport);

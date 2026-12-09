@@ -2,8 +2,8 @@ import { createApprovalView } from './conversation/approvals-view.js';
 import { createConversationDiagnostics } from './conversation/diagnostics.js';
 import { mountConversationDiagnostics } from './conversation/diagnostics-view.js';
 import { createConversationStore } from './conversation/store.js';
-import { createSubmissionJournal } from './conversation/submission-journal.js';
-import { createSubmissionBackup, recoveryStorageErrorMessage } from './conversation/submission-backup.js';
+import { recoveryStorageErrorMessage } from './conversation/submission-backup.js';
+import { createBrowserStorage } from './storage/index.js';
 import { createConversationController, isExplicitRejection } from './conversation/controller.js';
 import { historyEvent, snapshotEvent } from './conversation/events.js';
 import { createConversationView } from './conversation/view.js';
@@ -37,26 +37,9 @@ const profilePath=path=>withCodexProfile(path,codexProfile,location.origin);
 const threadPath=(id,path='/')=>withCodexThread(profilePath(path),id,location.origin);
 const routedThreadId=()=>new URLSearchParams(location.search).get('thread');
 const cacheBustPath=path=>{const url=new URL(path,location.origin);url.searchParams.set('v',String(Date.now()));return`${url.pathname}${url.search}`};
-// Preferences must never block navigation when browser storage is full or denied.
-// Keep failed writes in memory so this page still sees its latest selections.
-const preferenceFallback=new Map();
-const profileStorage={
-  getItem(key){
-    const name=profileStorageKey(key,codexProfile);
-    if(preferenceFallback.has(name))return preferenceFallback.get(name);
-    try{return globalThis.localStorage.getItem(name)}catch{return null}
-  },
-  setItem(key,value){
-    const name=profileStorageKey(key,codexProfile),text=String(value);
-    try{globalThis.localStorage.setItem(name,text);preferenceFallback.delete(name)}
-    catch{preferenceFallback.set(name,text)}
-  },
-  removeItem(key){
-    const name=profileStorageKey(key,codexProfile);
-    try{globalThis.localStorage.removeItem(name);preferenceFallback.delete(name)}
-    catch{preferenceFallback.set(name,null)}
-  },
-};
+const browserStorage=createBrowserStorage({profile:codexProfile,onError:(area,error)=>toast(t(area==='recovery'?recoveryStorageErrorMessage(error):'Could not save conversation display settings'),5200)});
+const profileStorage=browserStorage.preferences;
+const displayStorage=browserStorage.display;
 const modelSettings=createModelSettings(profileStorage);
 let preferredPermissionMode=profileStorage.getItem('codex-webui-permission-mode')||'default';
 let threadInputStatus=null;
@@ -64,7 +47,7 @@ let sideTaskRead=null,sideTaskReadAt=0;
 const state = { ws:null, events:null, transport:'connecting', wsFallbackTimer:null, rpcId:1, pending:new Map(), threads:[], active:null, speed:profileStorage.getItem('codex-webui-speed')||'default', fastModeEnabled:true, models:[], selectedModel:'', approvalModels:[], approvalModel:profileStorage.getItem('codex-webui-approval-model')||'', workspaceContext:null, projectless:false, composerMode:'local', planMode:false, permissionMode:preferredPermissionMode, permissionProfiles:[], permissionVisibility:{autoReview:profileStorage.getItem('codex-webui-permission-auto-review')==='true',fullAccess:profileStorage.getItem('codex-webui-permission-full-access')!=='false'}, goalMode:false, backgroundAgentsVisible:false, cloudStartingState:null, placeholderText:null, composerMentions:[], history:null, tokenUsage:new Map(), items:new Map(), turns:new Map(), activities:new Map(), activityItems:new Map(), sideTasks:new Map(), dividers:new Map(), changes:new Map(), requestCards:new Map(), pendingServerRequests:new Map(), motion:new Map(), turnDiffs:new Map(), activeReview:null, account:null, accountUsage:null, connected:false, everConnected:false, recovering:false, followConversationOutput:true, config:{home:'',defaultCwd:'',profile:codexProfile} };
 const conversationDiagnostics=createConversationDiagnostics();
 const threadActivities=createThreadActivityTracker();
-const submissionJournal=createSubmissionJournal({storage:()=>globalThis.localStorage,backup:createSubmissionBackup(),profile:codexProfile,onError:error=>toast(t(recoveryStorageErrorMessage(error)),5200)});
+const submissionJournal=browserStorage.recovery;
 const conversationStore=createConversationStore({profile:codexProfile},{diagnostics:conversationDiagnostics,submissionJournal});
 const restoredReasoningTokens=new Map();
 const conversationController=createConversationController({
@@ -116,7 +99,7 @@ const icons = {
   tool:codexIcon('wrench'),
   check:codexIcon('check'),
 };
-const {renderUserMessageActions, renderAssistantMessageActions, createActivityGroup, addActivity, disposeActivity, syncWorkedForDivider, turnDurationMs, syncMessageActionAvailability, setUserMessageEditState, setApprovalWaiting, updateActivitySummary}=createConversationPresentation({state, $, t, profileStorage, shortPath, imageCwd, activeTurnId, canEditUserMessage, userMessageEditBlockReason, submitEditedUserMessage, restoreSubmittedInput, discardSubmittedInput, forkConversationAt, toast, icons, reviewLineHtml, escapeHtml});
+const {renderUserMessageActions, renderAssistantMessageActions, createActivityGroup, addActivity, disposeActivity, syncWorkedForDivider, turnDurationMs, syncMessageActionAvailability, setUserMessageEditState, setApprovalWaiting, updateActivitySummary}=createConversationPresentation({state, $, t, displayStorage, shortPath, imageCwd, activeTurnId, canEditUserMessage, userMessageEditBlockReason, submitEditedUserMessage, restoreSubmittedInput, discardSubmittedInput, forkConversationAt, toast, icons, reviewLineHtml, escapeHtml});
 const conversationView=createConversationView({
   root:$('#conversation'),caches:state,cwd:imageCwd,translate:t,userActions:renderUserMessageActions,
   assistantActions:renderAssistantMessageActions,createActivity:createActivityGroup,paintActivity:addActivity,
@@ -475,7 +458,7 @@ async function submitThreadRename(event,threadId){
   finally{if(renamingThreadId===threadId){renamingThreadSaving=false;renderThreads()}}
 }
 function openThreadDeleteDialog(thread){const returnFocus=threadActionAnchor;closeThreadActionMenu();pendingDeleteThread={id:thread.id,title:titleOf(thread),returnFocus};$('#threadDeleteDescription').textContent=t('This will permanently delete “{title}”.',{title:pendingDeleteThread.title});const dialog=$('#threadDeleteDialog');if(!dialog.open)dialog.showModal();$('#confirmThreadDelete').focus()}
-function removeThreadFromState(threadId){if(renamingThreadId===threadId){renamingThreadId=null;renamingThreadDraft='';renamingThreadSaving=false}state.threads=state.threads.filter(thread=>thread.id!==threadId);threadActivities.remove(threadId);modelSettings.remove(threadId);state.tokenUsage.delete(threadId);contextUsageMetadata.delete(threadId);if(profileStorage.getItem(ACTIVE_THREAD_STORAGE_KEY)===threadId)rememberActiveThread(null);if(state.active?.id===threadId)startNewTask();else renderThreads()}
+function removeThreadFromState(threadId){void displayStorage.removeThread(threadId);if(renamingThreadId===threadId){renamingThreadId=null;renamingThreadDraft='';renamingThreadSaving=false}state.threads=state.threads.filter(thread=>thread.id!==threadId);threadActivities.remove(threadId);modelSettings.remove(threadId);state.tokenUsage.delete(threadId);contextUsageMetadata.delete(threadId);if(profileStorage.getItem(ACTIVE_THREAD_STORAGE_KEY)===threadId)rememberActiveThread(null);if(state.active?.id===threadId)startNewTask();else renderThreads()}
 async function confirmThreadDelete(){
   const target=pendingDeleteThread;if(!target)return;const button=$('#confirmThreadDelete');button.disabled=true;button.setAttribute('aria-busy','true');
   try{await rpc('thread/delete',{threadId:target.id});removeThreadFromState(target.id);if($('#threadDeleteDialog').open)$('#threadDeleteDialog').close();pendingDeleteThread=null;toast(t('Chat deleted'))}
@@ -656,8 +639,8 @@ async function openThread(id,fallbackSummary=null){
   const requestId=conversationRequestGate.next(),listedSummary=state.threads.find(thread=>thread.id===id),summary=listedSummary||fallbackSummary;
   const deferred=Boolean(fallbackSummary&&!listedSummary),history=createConversationHistory(id);
   try{
-    const preparing=submissionJournal.prepare({threadId:id});
-    if(preparing){await preparing;if(!conversationRequestGate.isCurrent(requestId))return false}
+    const preparing=[submissionJournal.prepare({threadId:id}),displayStorage.prepare(id)].filter(Boolean);
+    if(preparing.length){await Promise.all(preparing);if(!conversationRequestGate.isCurrent(requestId))return false}
     if(!deferred){activateConversation({...summary,id},history);history.loading=true;renderConversationHistoryControl()}
     const modelVersion=modelSettings.beginRead(),result=await rpc('thread/read',{threadId:id,includeTurns:false});
     if(!conversationRequestGate.isCurrent(requestId))return false;
@@ -684,8 +667,8 @@ function renderHeader(){syncDocumentTitle();const t=state.active;if(!t)return;$(
 
 function showEmpty(){const root=$('#conversation'),project=state.projectless?null:(state.workspaceContext?.project||$('#projectName').textContent?.trim());root.innerHTML=`<div class="empty-state" id="emptyState">${codexInterfaceMark('empty-codex-mark')}<h1>${project?`What can I help with in ${escapeHtml(project)}?`:'What can I help?'}</h1></div>`}
 function reasoningTokenStorageKey(threadId,turnId){return`codex-webui-reasoning-tokens:${threadId}:${turnId}`}
-function storedReasoningGroups(threadId,turnId){const raw=threadId&&turnId?profileStorage.getItem(reasoningTokenStorageKey(threadId,turnId)):null;if(!raw)return{groups:[],legacyItems:[],legacy:0};try{const parsed=JSON.parse(raw);if(Array.isArray(parsed?.groups))return{groups:parsed.groups.filter(group=>group?.id&&Number(group.tokens)>=0),legacyItems:[],legacy:0};if(Array.isArray(parsed?.items))return{groups:[],legacyItems:parsed.items.filter(entry=>Array.isArray(entry)&&entry.length===2&&Number(entry[1])>0),legacy:0}}catch{}const legacy=Number(raw);return{groups:[],legacyItems:[],legacy:Number.isFinite(legacy)&&legacy>0?legacy:0}}
-function persistReasoningGroups(threadId,turnId){const groups=conversationStore.reasoningRecords(turnId);if(threadId&&turnId&&groups.length)profileStorage.setItem(reasoningTokenStorageKey(threadId,turnId),JSON.stringify({version:3,groups}))}
+function storedReasoningGroups(threadId,turnId){const raw=threadId&&turnId?displayStorage.getItem(reasoningTokenStorageKey(threadId,turnId)):null;if(!raw)return{groups:[],legacyItems:[],legacy:0};try{const parsed=JSON.parse(raw);if(Array.isArray(parsed?.groups))return{groups:parsed.groups.filter(group=>group?.id&&Number(group.tokens)>=0),legacyItems:[],legacy:0};if(Array.isArray(parsed?.items))return{groups:[],legacyItems:parsed.items.filter(entry=>Array.isArray(entry)&&entry.length===2&&Number(entry[1])>0),legacy:0}}catch{}const legacy=Number(raw);return{groups:[],legacyItems:[],legacy:Number.isFinite(legacy)&&legacy>0?legacy:0}}
+function persistReasoningGroups(threadId,turnId){const groups=conversationStore.reasoningRecords(turnId);if(threadId&&turnId&&groups.length)displayStorage.setItem(reasoningTokenStorageKey(threadId,turnId),JSON.stringify({version:3,groups}))}
 function createClientUserMessageId(){return globalThis.crypto?.randomUUID?.()||`web-${Date.now()}-${Math.random().toString(36).slice(2)}`}
 function imageCwd(item={}){return item.cwd||state.active?.cwd||state.config.defaultCwd||'.'}
 function sideTaskStatus(item,threadId){return item.agentsStates?.[threadId]?.status||(item.type==='subAgentActivity'&&item.kind==='interrupted'?'interrupted':'unknown')}
@@ -1174,5 +1157,5 @@ i18n.subscribe(refreshLocalizedRuntime);
 refreshLocalizedRuntime();
 $('#toggleSidePanel').onclick=()=>setSidePanelOpen($('#sidePanel').hidden);$('#toggleBottomPanel').onclick=()=>setBottomPanelOpen($('#bottomPanel').hidden);$('#closeBottomPanel').onclick=()=>setBottomPanelOpen(false);$('#toggleSidebar').onclick=()=>setSidebarOpen(mobileSidebarEnabled()?!$('#sidebar').classList.contains('mobile-open'):document.body.classList.contains('sidebar-hidden'));$('#closeSidePanel').onclick=()=>setSidePanelOpen(false);$('#closeSummaryPanel').onclick=()=>setSummaryPanelOpen(false);document.addEventListener('click',e=>{const target=e.target instanceof Element?e.target:null,image=target?.closest('[data-image-src]');if(image){e.preventDefault();openImageViewer(image.dataset.imageSrc,image.dataset.imageTitle||image.querySelector('img')?.alt||'Image',image.dataset.imagePath||'');return}if(target?.closest('a[data-file-download]'))return;const citation=target?.closest('a[data-file-reference]');if(!citation)return;e.preventDefault();dispatchEvent(new CustomEvent('codex-webui:file-reference',{detail:{path:citation.dataset.fileReference,lineStart:Number(citation.dataset.fileLineStart)||null,lineEnd:Number(citation.dataset.fileLineEnd)||null}}))});document.addEventListener('click',e=>{const path=e.composedPath();if(!path.includes($('#modelPicker')))closeModelMenu();if(!path.includes($('#approvalModelPicker')))closeApprovalModelMenu();if(!path.includes($('#permissionPicker')))closePermissionMenu();if(!path.includes($('#accountMenu'))&&!path.includes($('#accountButton')))toggleAccountMenu(false);if(!path.includes($('#sidebarHelpMenu'))&&!path.includes($('#sidebarHelpButton')))setSidebarHelpOpen(false)});document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible')return;scheduleThreadListRefresh(0);scheduleActiveThreadSync(0)});addEventListener('keydown',e=>{if(e.target instanceof Element&&e.target.closest('.terminal-host'))return;if(e.key==='Escape'){if($('#imageViewer').open){e.preventDefault();closeImageViewer();return}if($('#folderDialog').open||$('#fullAccessDialog').open)return;if(e.defaultPrevented)return;if(!$('#sidebarHelpMenu').hidden){e.preventDefault();setSidebarHelpOpen(false);return}if($('#settingsDialog').open){e.preventDefault();closeSettings();return}closeModelMenu();closeApprovalModelMenu();closePermissionMenu();toggleAccountMenu(false);if(document.body.classList.contains('side-panel-open'))setSidePanelOpen(false);else if(document.body.classList.contains('summary-panel-open'))setSummaryPanelOpen(false)}if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();startNewTask()}if((e.metaKey||e.ctrlKey)&&e.key==='b'){e.preventDefault();$('#toggleSidebar').click()}if((e.metaKey||e.ctrlKey)&&e.key==='j'){e.preventDefault();$('#toggleBottomPanel').click()}});addEventListener('resize',()=>{syncOverlayPanelMode();syncSidebarLayout();for(const terminalState of Object.values(terminalStates))requestAnimationFrame(()=>fitTerminal(terminalState))});
 globalThis.__codexWebuiDebug={syncSideTaskActivities,flushConversationRender:()=>conversationView.flush(),notify:onNotification,request:onServerRequest,state,conversationStore,conversationController,exportConversationDiagnostics:()=>conversationDiagnostics.export(),browserState,navigateBrowser,renderChanges,renderAccount,renderHeader,refreshComposerPlaceholder,setProjectless,openImageViewer,openThread,loadInitial,refreshThreadList,startNewTask,setSidebarOpen,openSettings,closeSettings,settingsRoutePage,selectedPermission,permissionThreadPolicy,permissionTurnPolicy,modelRequestPolicy,setPermissionMode,setPermissionProfiles,setPermissionVisibility,chooseApprovalModel,renderPermissionMenu,filterAppModels,renderModels,syncTurnSnapshot,syncActiveThread,recordTurnReview,scrollOpenedThreadToBottom};
-async function boot(){const savedProject=profileStorage.getItem('codex-webui-project');syncSidebarLayout();syncPermissionControl();try{state.config=await fetch(profilePath('/api/config')).then(r=>r.json())}catch{}syncPermissionControl();if(savedProject==='~')setProjectless();else setWorkspace(savedProject||state.config.defaultCwd||'.');refreshComposerPlaceholder();const initialSettingsPage=settingsRoutePage();if(initialSettingsPage)showSettings(initialSettingsPage,{updateRoute:false});connect()}
+async function boot(){const migrating=browserStorage.initialize();if(migrating)await migrating;const savedProject=profileStorage.getItem('codex-webui-project');syncSidebarLayout();syncPermissionControl();try{state.config=await fetch(profilePath('/api/config')).then(r=>r.json())}catch{}syncPermissionControl();if(savedProject==='~')setProjectless();else setWorkspace(savedProject||state.config.defaultCwd||'.');refreshComposerPlaceholder();const initialSettingsPage=settingsRoutePage();if(initialSettingsPage)showSettings(initialSettingsPage,{updateRoute:false});connect()}
 boot();

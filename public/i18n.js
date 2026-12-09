@@ -28,6 +28,7 @@ Object.assign(ZH_CN, {
   "Restore to input": "恢复到输入框",
   "Discard local copy": "丢弃本地暂存",
   "Clear the input before restoring this message": "请先清空输入框，再恢复这条消息",
+  "Could not save conversation display settings": "无法保存会话显示设置，原有数据已保留",
   "Could not save a local recovery copy": "无法保存本地恢复副本",
   "Browser storage is full. Could not save a local recovery copy.": "浏览器存储空间已满，无法保存本地恢复副本。",
   "Browser storage is blocked. Allow site storage before editing messages.": "浏览器禁止了网站存储，请允许本网站存储数据后再修改消息。",

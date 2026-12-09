@@ -89,6 +89,16 @@ write cannot resurrect a discarded or confirmed input. Confirmation and explicit
 discard remove both copies; unconfirmed text and unrelated site data are never
 evicted to make room. Quota and denied-storage errors have separate messages.
 
+Browser storage has three owners under `public/storage`: synchronous small
+preferences; persistent display measurements with a bounded in-memory thread
+cache and expansion LRU; and the independent unconfirmed-input journal. Display
+data migrates to its own IndexedDB database on startup in bounded transactions.
+Only byte-identical, committed copies permit removal of an unchanged legacy key.
+Migration failure or a conflicting copy retains the original. Deleting a thread
+retires its display scope before serialized cleanup, preventing stale writes
+from resurrecting it. Reasoning measurements remain persistent; only disposable
+expansion preferences expire, and unsupported databases have a bounded fallback.
+
 An open message editor reflects changes in ownership and turn activity. A
 blocked edit keeps its draft and shows the reason beside the Send button;
 becoming editable again enables submission without reopening the editor.

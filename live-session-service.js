@@ -1,118 +1,8 @@
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
-import { randomUUID } from "node:crypto";
-import { fileURLToPath } from "node:url";
-
-function contentText(content) {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content.map(part => part?.text || part?.input_text || part?.output_text || "").filter(Boolean).join("\n");
-}
-
-function quotedProperty(source, name) {
-  const match = String(source || "").match(new RegExp(`(?:^|[,\\s{])${name}\\s*:\\s*("(?:\\\\.|[^"\\\\])*")`));
-  if (!match) return "";
-  try { return JSON.parse(match[1]); }
-  catch { return ""; }
-}
-
-function commandFromToolInput(input) {
-  if (!String(input || "").includes("tools.exec_command")) return "";
-  return quotedProperty(input, "cmd");
-}
-
-function contentChangeDiff(change) {
-  if (!change || !["add", "delete"].includes(change.type) || typeof change.content !== "string") return "";
-  const lines = change.content.replace(/\r\n/g, "\n").split("\n");
-  if (lines.at(-1) === "") lines.pop();
-  if (!lines.length) return "";
-  const count = lines.length;
-  const added = change.type === "add";
-  const header = added ? `@@ -0,0 +1,${count} @@` : `@@ -1,${count} +0,0 @@`;
-  const prefix = added ? "+" : "-";
-  return `${header}\n${lines.map(line => prefix + line).join("\n")}\n`;
-}
-
-function outputDetails(raw) {
-  const text = contentText(raw);
-  const marker = text.lastIndexOf("\nOutput:\n");
-  let output = marker >= 0 ? text.slice(marker + 9) : "";
-  let exitCode = null;
-  const lines = output.trimEnd().split("\n");
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    const line = lines[index].trim();
-    if (!line.startsWith("{") || !line.endsWith("}")) continue;
-    try {
-      const parsed = JSON.parse(line);
-      if (typeof parsed.output === "string") output = parsed.output;
-      if (Number.isInteger(parsed.exit_code)) exitCode = parsed.exit_code;
-      break;
-    } catch { /* The visible output can contain non-JSON lines. */ }
-  }
-  const running = /Script running with (?:cell|session) ID/i.test(text);
-  const failed = /Script (?:failed|error)/i.test(text) || (exitCode !== null && exitCode !== 0);
-  return { output, exitCode, running, failed };
-}
-
-function messageItem(payload) {
-  if (payload?.type !== "message" || payload.role !== "assistant") return null;
-  const text = contentText(payload.content);
-  if (!text) return null;
-  return { id: payload.id || `host-message-${Date.now()}`, type: "agentMessage", text, phase: payload.phase || "final_answer" };
-}
-
-function reasoningItem(payload) {
-  if (payload?.type !== "reasoning") return null;
-  const summary = contentText(payload.summary);
-  if (!summary) return null;
-  return { id: payload.id || `host-reasoning-${Date.now()}`, type: "reasoning", summary: [summary], status: "completed" };
-}
-
-function camelCaseKey(key) {
-  return String(key).replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
-}
-
-function camelCaseValue(value) {
-  if (Array.isArray(value)) return value.map(camelCaseValue);
-  if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(Object.entries(value).filter(([key]) => key !== "__proto__").map(([key, item]) => [camelCaseKey(key), camelCaseValue(item)]));
-}
-
-function canonicalItem(payload) {
-  const source = payload.item;
-  if (!source || typeof source.id !== 'string' || !source.id || typeof source.type !== 'string') return null;
-  const type = source.type[0].toLowerCase() + source.type.slice(1);
-  let item;
-  if (type === 'userMessage') {
-    item = { type, id: source.id, content: source.content || [], ...(source.client_id ? { clientId: source.client_id } : {}) };
-  } else if (type === 'agentMessage') {
-    item = { type, id: source.id, text: contentText(source.content), phase: source.phase || 'final_answer' };
-  } else if (type === 'reasoning') {
-    item = { type, id: source.id, summary: source.summary_text || [], content: source.raw_content || [] };
-  } else if (type === 'commandExecution') {
-    const argv = source.command;
-    const command = Array.isArray(argv) ? argv.length === 3 && ['-c', '-lc'].includes(argv[1]) ? argv[2] : argv.join(' ') : argv;
-    let cwd = source.cwd;
-    if (typeof cwd === 'string' && cwd.startsWith('file:')) { try { cwd = fileURLToPath(cwd) } catch { /* Retain a path that cannot be decoded. */ } }
-    const duration = source.duration;
-    item = {
-      type, id: source.id, command, cwd, processId: source.process_id,
-      status: camelCaseKey(source.status || 'completed'), aggregatedOutput: source.aggregated_output || '',
-      ...(source.exit_code == null ? {} : { exitCode: source.exit_code }),
-      ...(duration && Number.isFinite(duration.secs) && Number.isFinite(duration.nanos) ? { durationMs: Math.floor(duration.secs * 1000 + duration.nanos / 1e6) } : {}),
-    };
-  } else if (type === 'fileChange') {
-    const changes = Array.isArray(source.changes) ? source.changes : Object.entries(source.changes || {}).map(([path, change]) => ({
-      path, kind: { type: change.type, move_path: change.move_path || null }, diff: change.unified_diff || contentChangeDiff(change),
-    }));
-    item = { type, id: source.id, changes, status: camelCaseKey(source.status || 'completed') };
-  } else {
-    item = { ...camelCaseValue(source), type };
-    if (typeof item.status === 'string') item.status = camelCaseKey(item.status);
-  }
-  if (Number.isFinite(payload.started_at_ms)) item.startedAtMs = payload.started_at_ms;
-  if (Number.isFinite(payload.completed_at_ms)) item.completedAtMs = payload.completed_at_ms;
-  return item;
-}
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { camelCaseKey, camelCaseValue } from './rollout/values.js';
+import { decodeCanonicalItem } from './rollout/native-items.js';
+import { applyLegacyItem } from './rollout/legacy-items.js';
 
 function rolloutError(error) {
   if (!error) return null;
@@ -162,22 +52,6 @@ function upsertItem(state, item) {
   state.itemVersions.set(item.id, state.revision);
 }
 
-function finishActiveCommand(state, raw) {
-  if (!state.turn || !state.activeCommandId) return;
-  const index = state.itemIndex.get(state.activeCommandId);
-  if (index === undefined) return;
-  const current = state.turn.items[index];
-  const details = outputDetails(raw);
-  state.turn.items[index] = {
-    ...current,
-    status: details.running ? "inProgress" : details.failed ? "failed" : "completed",
-    aggregatedOutput: details.output || current.aggregatedOutput || "",
-    ...(details.exitCode === null ? {} : { exitCode: details.exitCode }),
-  };
-  state.itemVersions.set(current.id, state.revision);
-  if (!details.running) state.activeCommandId = null;
-}
-
 export function applyRolloutEvent(state, event) {
   if (!event || typeof event !== "object") return state;
   state.revision++;
@@ -218,22 +92,7 @@ export function applyRolloutEvent(state, event) {
   }
   if (!state.turn) return state;
   if (state.canonicalItems && event.type === 'event_msg' && payload.type === 'item_completed') {
-    if (payload.turn_id === state.turn.id) upsertItem(state, canonicalItem(payload));
-    return state;
-  }
-  if (event.type === "event_msg" && payload.type === "item_completed" && payload.item?.type === "UserMessage") {
-    if (payload.turn_id !== state.turn.id) return state;
-    const item = payload.item;
-    if (typeof item.id === "string" && item.id && Array.isArray(item.content)) {
-      // Keep the native ID so live snapshots and paginated history share one bubble.
-      upsertItem(state, {
-        id: item.id,
-        type: "userMessage",
-        ...(typeof item.client_id === "string" ? { clientId: item.client_id } : {}),
-        content: item.content,
-        status: "completed",
-      });
-    }
+    if (payload.turn_id === state.turn.id) upsertItem(state, decodeCanonicalItem(payload));
     return state;
   }
   if (event.type === "event_msg" && payload.type === "task_complete" && payload.turn_id === state.turn.id) {
@@ -261,62 +120,7 @@ export function applyRolloutEvent(state, event) {
   // are a different representation: one wrapper can execute several commands
   // or patches, with unrelated IDs. Mixing them invents duplicate timeline rows.
   if (state.canonicalItems) return state;
-  if (event.type === "event_msg" && payload.type === "user_message") {
-    state.userSequence += 1;
-    const text = String(payload.message || "").trim();
-    // thread/read already owns the opening prompt; rollout is needed for later CLI steering messages.
-    if (state.userSequence > 1 && text) {
-      upsertItem(state, {
-        id: `host-user-${state.turn.id}-${state.userSequence}`,
-        type: "userMessage",
-        content: [{ type: "text", text }],
-        status: "completed",
-      });
-    }
-    return state;
-  }
-  if (event.type === "event_msg" && payload.type === "patch_apply_end") {
-    if (payload.turn_id && payload.turn_id !== state.turn.id) return state;
-    const changes = Object.entries(payload.changes || {}).map(([path, change]) => ({
-      path,
-      kind: { type: change?.type || "update", move_path: change?.move_path || null },
-      diff: change?.unified_diff || contentChangeDiff(change),
-    }));
-    if (changes.length) {
-      state.patchSequence += 1;
-      upsertItem(state, {
-        id: `host-patch-${state.turn.id}-${state.patchSequence}`,
-        type: "fileChange",
-        status: payload.success === false ? "failed" : payload.status || "completed",
-        changes,
-        aggregatedOutput: payload.stderr || payload.stdout || "",
-      });
-    }
-    return state;
-  }
-  if (event.type !== "response_item") return state;
-  const message = messageItem(payload);
-  if (message) { upsertItem(state, message); return state; }
-  const reasoning = reasoningItem(payload);
-  if (reasoning) { upsertItem(state, reasoning); return state; }
-  if (payload.type === "custom_tool_call") {
-    const command = commandFromToolInput(payload.input);
-    if (command) {
-      const id = payload.id || payload.call_id;
-      upsertItem(state, { id, type: "commandExecution", command, status: "inProgress", aggregatedOutput: "" });
-      if (payload.call_id) state.commandCalls.set(payload.call_id, id);
-      state.activeCommandId = id;
-    }
-    return state;
-  }
-  if (payload.type === "custom_tool_call_output") {
-    const commandId = state.commandCalls.get(payload.call_id);
-    if (commandId) state.activeCommandId = commandId;
-    finishActiveCommand(state, payload.output);
-    return state;
-  }
-  if (payload.type === "function_call_output") finishActiveCommand(state, payload.output);
-  return state;
+  return applyLegacyItem(state, event, upsertItem);
 }
 
 export function parseRollout(text) {

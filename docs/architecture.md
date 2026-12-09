@@ -22,3 +22,19 @@ scope before removing it, so a pending write cannot restore deleted data. The
 fallback for browsers without IndexedDB preserves existing values and limits new
 display storage to 256 KiB. It never evicts unconfirmed inputs or old measurements
 to satisfy that limit.
+
+## Conversation protocol adapters
+
+`live-session-service.js` owns file offsets, reader cursors and turn lifecycle.
+It selects one item adapter from the rollout header:
+
+- `rollout/native-items.js` converts persisted native items to browser wire
+  items. Native IDs, first-record order and timestamps are retained.
+- `rollout/legacy-items.js` reconstructs display items only for older,
+  nonpaginated logs. Model wrapper calls never enter the native adapter.
+- `rollout/values.js` contains stateless value conversion shared by the readers.
+
+The browser's `conversation/events.js` converts wire notifications and snapshots
+into store events. `conversation/store.js` alone owns identity reconciliation
+and timeline order; `conversation/view.js` owns node placement. Neither the
+renderer nor the browser entrypoint parses raw rollout events.

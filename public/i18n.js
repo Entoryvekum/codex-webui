@@ -141,6 +141,7 @@ Object.assign(ZH_CN, {
   "Reload the page before editing this message.": "请刷新页面后再编辑此消息。",
   "Cannot edit messages while this conversation is running.": "会话运行期间无法编辑消息。",
   "Could not fork this conversation": "无法分叉此对话",
+  "Cannot fork a running conversation": "会话运行期间无法分叉",
   "Change permissions": "更改权限",
   "Ask for approval": "请求审批",
   "How should Codex actions be approved?": "Codex 的操作应如何审批？",

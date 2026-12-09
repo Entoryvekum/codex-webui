@@ -38,3 +38,22 @@ The browser's `conversation/events.js` converts wire notifications and snapshots
 into store events. `conversation/store.js` alone owns identity reconciliation
 and timeline order; `conversation/view.js` owns node placement. Neither the
 renderer nor the browser entrypoint parses raw rollout events.
+
+## Conversation mutations
+
+`public/conversation/actions.js` owns resume, start/steer/queue delivery, queue
+reconciliation, interrupt, fork and the edit transaction. Input ownership is
+checked before mutation; the bridge remains authoritative. Retry rules live
+here: a definite missing runtime can trigger one metadata-only resume, while
+unknown delivery never triggers a resend.
+
+The edit phases are saving, resuming when necessary, reverting, applying the
+branch and sending replacement input. A committed recovery copy precedes the
+destructive request. Acknowledged revert and replacement delivery are tracked
+separately. Navigation detaches subsequent UI effects without cancelling remote
+work, and errors after revert retain recovery. UI handlers supply draft/editor
+effects and navigation; they do not duplicate the mutation or retry rules.
+
+Queue generations and in-flight starts belong to the same action owner. Reset
+invalidates local effects and permits the new conversation to reconcile without
+cancelling a request already sent to the old conversation.

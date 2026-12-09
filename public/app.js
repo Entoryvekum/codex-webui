@@ -4,6 +4,7 @@ import { mountConversationDiagnostics } from './conversation/diagnostics-view.js
 import { createConversationStore } from './conversation/store.js';
 import { recoveryStorageErrorMessage } from './conversation/submission-backup.js';
 import { createBrowserStorage } from './storage/index.js';
+import { createConversationActions, threadFromModelResult } from './conversation/actions.js';
 import { createConversationController, isExplicitRejection } from './conversation/controller.js';
 import { historyEvent, snapshotEvent } from './conversation/events.js';
 import { createConversationView } from './conversation/view.js';
@@ -15,7 +16,7 @@ import { codexInterfaceMark } from './codex-brand.js';
 import { createDomI18n, createI18n } from './i18n.js';
 import { createReviewPreferences, parseUnifiedDiff, splitDiffHunk, unifiedDiffFromFileChanges } from './codex-surfaces.js';
 import { browserSandboxFor, normalizeBrowserUrl } from './browser-panel.js';
-import { THREAD_NOT_FOUND, THREAD_INPUT_LOCKED_MESSAGE, bridgeErrorCode, createBridgeError, threadInputErrorMessage } from './bridge-errors.js';
+import { THREAD_INPUT_LOCKED_MESSAGE, createBridgeError, threadInputErrorMessage } from './bridge-errors.js';
 import { normalizeCodexProfile, profileStorageKey, withCodexProfile, withCodexThread } from '../profile-routing.js';
 import { createConversationPresentation } from './conversation/presentation.js';
 import { isTurnOpeningMessage, UNSAFE_MESSAGE_EDIT } from './conversation/edit-policy.js';
@@ -59,6 +60,7 @@ const conversationController=createConversationController({
   onInputStatus:receiveThreadInputStatus,
   onPoll:turn=>{renderPendingServerRequests();void syncSideTaskActivities();if(turn&&turn.status!=='inProgress')void startNextQueuedSubmission()},
 });
+const conversationActions=createConversationActions({state,store:conversationStore,controller:conversationController,journal:submissionJournal,rpc,models:modelSettings,inputLocked:composerInputLocked,ensureContext:ensureConversationContext,queuePolicy:()=>({...speedRequestPolicy(),...(usesApiApprovalModels()?permissionTurnPolicy(state.active.cwd):{})}),effects:{threadChanged:()=>{renderHeader();renderModels()},error:error=>{if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200)},sync:()=>scheduleActiveThreadSync(0)},switchError:transportSwitchError});
 let folderBrowse={path:'~',parent:null,selected:null};
 const reviewPreferences=createReviewPreferences(JSON.parse(profileStorage.getItem('codex-webui-review-preferences')||'{}'));
 let reviewPatchState='undo';
@@ -85,7 +87,6 @@ const SIDEBAR_PROJECT_EXPANSION_KEY='codex-webui-sidebar-project-expansion';
 const sidebarProjectExpansion=(()=>{try{return JSON.parse(profileStorage.getItem(SIDEBAR_PROJECT_EXPANSION_KEY)||'{}')}catch{return{}}})();
 const ACTIVE_THREAD_SYNC_IDLE_MS=2400,THREAD_LIST_POLL_MS=3000,THREAD_PAGE_SIZE=50,THREAD_SEARCH_DEBOUNCE_MS=180;
 let threadListTimer=null,threadListInFlight=false,threadListSignature='',threadListCursor=null,threadListPages=0,threadListQuery='',threadListGeneration=0,threadListLoading=false,threadListError='',threadSearchTimer=null;
-let queueSyncGeneration=0,queueStartInFlight=null;
 let conversationLastScrollTop=0;
 let conversationLayout=null;
 let expectingServerRequestReplay=true;
@@ -422,7 +423,7 @@ function refreshComposerPlaceholder(){if(composerInputLocked()){$('#prompt').pla
 function setWorkspace(path){const name=path.split('/').filter(Boolean).at(-1)||path,resolved=path.replace(/^~/,state.config.home);workspaceContextRequestGate.next();state.projectless=false;state.workspaceContext={cwd:resolved,project:name,environment:'Local',branch:null};$('#projectPath').textContent=shortPath(path);$('#projectName').textContent=name;profileStorage.setItem('codex-webui-project',path);syncProjectControl();if(!state.active)showEmpty();if(!$('#summaryPanel').hidden)syncSummaryPanel();syncWorkspaceContext(resolved);if(state.connected)loadPermissionProfiles();syncFilesPanel()}
 function setProjectless(){workspaceContextRequestGate.next();state.projectless=true;state.workspaceContext=null;$('#projectPath').textContent='~';$('#projectName').textContent=t('Tasks');profileStorage.setItem('codex-webui-project','~');syncProjectControl();if(!state.active){$('#threadPath').textContent='';showEmpty()}if(!$('#summaryPanel').hidden)syncSummaryPanel();if(state.connected)loadPermissionProfiles();syncFilesPanel()}
 function resetReviewState(){state.turnDiffs.clear();state.activeReview=null;reviewPatchState='undo';$('#reviewTab').hidden=true;if(!$('#reviewPanelContent').hidden)setSidePanelView('launcher','New tab');renderChanges()}
-function clearConversationRuntime(){sideTaskRead=null;sideTaskReadAt=0;queueSyncGeneration++;queueStartInFlight=null;conversationView.reset();for(const animation of state.motion.values())animation?.destroy?.();projectedConversationItems.clear();restoredReasoningTokens.clear();state.items.clear();state.turns.clear();state.activities.clear();state.activityItems.clear();state.sideTasks.clear();state.dividers.clear();state.motion.clear();state.requestCards.clear();renderSideTasks()}
+function clearConversationRuntime(){sideTaskRead=null;sideTaskReadAt=0;conversationActions.resetQueue();conversationView.reset();for(const animation of state.motion.values())animation?.destroy?.();projectedConversationItems.clear();restoredReasoningTokens.clear();state.items.clear();state.turns.clear();state.activities.clear();state.activityItems.clear();state.sideTasks.clear();state.dividers.clear();state.motion.clear();state.requestCards.clear();renderSideTasks()}
 function rememberActiveThread(id){if(id)profileStorage.setItem(ACTIVE_THREAD_STORAGE_KEY,String(id));else profileStorage.removeItem(ACTIVE_THREAD_STORAGE_KEY)}
 function syncActiveThreadRoute(id){history.replaceState(history.state,'',threadPath(id,location.pathname+location.search+location.hash))}
 function startNewTask(){conversationController.stopPolling();conversationStore.reset({profile:codexProfile});conversationRequestGate.next();resetActiveThreadSync();$('#sendButton').dataset.turnId='';rememberActiveThread(null);syncActiveThreadRoute(null);state.active=null;syncDocumentTitle();renderModels();state.composerMentions=[];state.history=null;state.followConversationOutput=true;conversationLastScrollTop=0;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();$('#threadTitle').textContent=t('New task');$('#threadPath').textContent=state.projectless?'':$('#projectPath').textContent;$('#prompt').value='';setPlanMode(false);syncProjectControl();renderContextTray();renderContextUsage();resizePrompt();if(!$('#summaryPanel').hidden)syncSummaryPanel();showEmpty();renderThreads();$('#prompt').focus();syncFilesPanel()}
@@ -813,12 +814,11 @@ function renderContextTray(){const tray=$('#composerContextTray');tray.innerHTML
 function selectComposerAutocomplete(index=autocompleteState.selected){const item=autocompleteState.items[index],match=autocompleteState.match;if(!item||!match)return;const id=item.id;if(item.source==='action'&&id==='choose-project'){closeComposerAutocomplete();openFolderPicker()}else if(item.source==='file'||item.source==='folder'){applyAutocompleteToken(match,`@${item.path}`);if(!state.composerMentions.some(mention=>mention.id===item.id))state.composerMentions.push({...item});renderContextTray();closeComposerAutocomplete()}else if(item.source==='task'){applyAutocompleteToken(match,`@${item.title}`);if(!state.composerMentions.some(mention=>mention.id===item.id))state.composerMentions.push({...item});renderContextTray();closeComposerAutocomplete()}else{if(id==='init')applyAutocompleteToken(match,'/init');closeComposerAutocomplete();if(id==='plan'){setPlanMode(!state.planMode);$('#prompt').value='';resizePrompt()}else if(id==='model'){ $('#prompt').value='';resizePrompt();openModelMenu()}else if(id==='reasoning'){ $('#prompt').value='';resizePrompt();openModelMenu()}else if(id==='project'){ $('#prompt').value='';resizePrompt();openFolderPicker()}else if(id==='mcp'){ $('#prompt').value='';resizePrompt();toast('MCP status requires the native desktop status surface.')}else if(id==='compact'){ $('#prompt').value='';resizePrompt();toast('Compact requires the native desktop command bridge.')}else if(id==='status'){ $('#prompt').value='';resizePrompt();toast(state.active?.id?`Task ${state.active.id}`:'No active task')}}requestAnimationFrame(()=>$('#prompt').focus())}
 function handlePromptInput(){resizePrompt();updateComposerAutocomplete()}
 function handlePromptKeydown(event){if(event.key==='Enter'&&!event.shiftKey&&(event.ctrlKey||event.metaKey)){event.preventDefault();closeComposerAutocomplete();void submitPrompt({preventDefault(){},immediate:true});return}const open=!$('#composerAutocomplete').hidden;if(open){if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();moveComposerAutocomplete(event.key==='ArrowDown'?1:-1);return}if((event.key==='Enter'&&!event.shiftKey)||event.key==='Tab'){event.preventDefault();selectComposerAutocomplete();return}if(event.key==='Escape'){event.preventDefault();closeComposerAutocomplete();return}}if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();$('#composer').requestSubmit()}}
-function threadFromModelResult(result){return{...result.thread,...(typeof result.model==='string'?{model:result.model}:{}),...(Object.hasOwn(result,'reasoningEffort')?{reasoningEffort:result.reasoningEffort}:{})}}
-async function resumeActiveThread(){const threadId=state.active?.id;if(!threadId)return null;ensureConversationContext();const modelVersion=modelSettings.beginRead(),{result:resumed}=await conversationController.request('thread/resume',{threadId,excludeTurns:true});if(state.active?.id!==threadId)throw transportSwitchError();const thread=threadFromModelResult(resumed);modelSettings.observe(thread,modelVersion);state.active={...state.active,...thread,turns:state.active.turns};renderHeader();renderModels();return resumed}
+function resumeActiveThread(){return conversationActions.resume()}
 function prependThread(thread){state.threads=[thread,...state.threads.filter(existing=>existing.id!==thread.id)];renderThreads()}
 async function forkConversationAt(turnId,button){
   const threadId=state.active?.id;if(!threadId||!turnId||activeTurnId())return;button.disabled=true;button.setAttribute('aria-busy','true');
-  try{const result=await rpc('thread/fork',{threadId,lastTurnId:turnId,excludeTurns:true,deferGoalContinuation:true}),thread=result.thread;if(!await openThread(thread.id,thread))throw new Error(t('Could not fork this conversation'));prependThread({...thread,...state.active});toast(t('Fork created'))}
+  try{const result=await conversationActions.fork(threadId,turnId),thread=result.thread;if(!await openThread(thread.id,thread))throw new Error(t('Could not fork this conversation'));prependThread({...thread,...state.active});toast(t('Fork created'))}
   catch(error){if(!error?.silentTransportSwitch)toast(error?.message||t('Could not fork this conversation'),4200);if(button.isConnected){button.disabled=false;button.removeAttribute('aria-busy')}}
 }
 function canEditUserMessage(node){
@@ -836,21 +836,6 @@ function userMessageEditBlockReason(turn){
   if(composerInputLocked())return t(threadInputStatus.checking?'Checking conversation access…':THREAD_INPUT_LOCKED_MESSAGE);
   if(activeTurnId())return t('Cannot edit messages while this conversation is running.');
   return canEditUserMessage(turn)?'':t(UNSAFE_MESSAGE_EDIT);
-}
-async function revertEditedThread(threadId,turnId,itemId,isCurrent,assertEditable){
-  const resume=async()=>{await resumeActiveThread();if(!isCurrent())throw transportSwitchError()};
-  const revert=()=>{assertEditable();return rpc('thread/revert',{threadId,beforeTurnId:turnId,beforeUserMessageId:itemId})};
-  const needsResume=state.active?.canAcceptDirectInput!==true;
-  assertEditable();
-  if(needsResume)await resume();
-  try{return await revert()}
-  catch(error){
-    // A service restart can invalidate a capability cached by the open tab.
-    // Retry only a missing runtime, once, after a metadata-only resume.
-    if(needsResume||bridgeErrorCode(error)!==THREAD_NOT_FOUND||!isCurrent())throw error;
-  }
-  await resume();
-  return revert();
 }
 function restoreSubmittedInput(clientId){
   const record=conversationStore.state.submissions.get(clientId),prompt=$('#prompt');
@@ -870,8 +855,7 @@ async function submitEditedUserMessage(turn,text){
   const blocked=userMessageEditBlockReason(turn);
   if(blocked){setUserMessageEditState(turn);toast(blocked,5200);return}
   const requestId=conversationRequestGate.next();
-  const clientUserMessageId=createClientUserMessageId(),editContext=conversationStore.context();
-  let reverted=false;
+  const clientUserMessageId=createClientUserMessageId();
   setUserMessageEditState(turn,{busy:true,error:''});
   try{
     const isCurrent=()=>state.active?.id===threadId&&conversationRequestGate.isCurrent(requestId);
@@ -880,14 +864,7 @@ async function submitEditedUserMessage(turn,text){
       const reason=userMessageEditBlockReason(turn);
       if(reason||turn.dataset.itemId!==itemId)throw new Error(reason||t(UNSAFE_MESSAGE_EDIT));
     };
-    // Save the replacement before the destructive revert, without tying this
-    // recovery copy to the turn that is about to be retired.
-    if(await submissionJournal.persist(editContext,{clientUserMessageId,input:[{type:'text',text}],kind:'start',status:'awaiting-confirmation'})!==true){
-      throw new Error(t(recoveryStorageErrorMessage(submissionJournal.lastError())));
-    }
-    const result=await revertEditedThread(threadId,turnId,itemId,isCurrent,assertEditable);
-    reverted=true;
-    if(!isCurrent())return;
+    await conversationActions.edit({threadId,turnId,itemId,text,clientUserMessageId,isCurrent,assertEditable,onReverted:result=>{
     const history=createConversationHistory(threadId,result.turnsBackwardsCursor);history.metadataLoaded=true;
     const branch=conversationStore.state.order,index=branch.indexOf(turnId);
     activateConversation({...state.active,...result.thread},history,index<0?[turnId]:branch.slice(index));
@@ -899,10 +876,9 @@ async function submitEditedUserMessage(turn,text){
     // prevent sending the replacement after the durable revert has succeeded.
     void loadConversationPage(history,true);
     const prompt=$('#prompt');prompt.value=text;resizePrompt();
-    if(composerInputLocked()){toast(t(THREAD_INPUT_LOCKED_MESSAGE),5200);return}
-    await submitPrompt({preventDefault(){},clientUserMessageId});
+    if(composerInputLocked())throw createBridgeError(THREAD_INPUT_LOCKED_MESSAGE,'thread_active_writer');
+    },startReplacement:id=>submitPrompt({preventDefault(){},clientUserMessageId:id})});
   }catch(error){
-    if(!reverted&&isExplicitRejection(error))submissionJournal.remove(editContext,clientUserMessageId);
     if(state.active?.id!==threadId||!conversationRequestGate.isCurrent(requestId))return;
     const message=error?.silentTransportSwitch?t('Connection changed. Check the conversation before retrying this edit.'):t(threadInputErrorMessage(error)||'Could not edit this message');
     if(turn.isConnected)setUserMessageEditState(turn,{busy:false,error:message});
@@ -911,56 +887,15 @@ async function submitEditedUserMessage(turn,text){
   }
 }
 
-async function syncThreadQueue(threadId=state.active?.id){
-  if(!threadId||threadId!==state.active?.id)return;
-  ensureConversationContext();const generation=++queueSyncGeneration;
-  try{await conversationController.queue(threadId);if(generation===queueSyncGeneration&&!activeTurnId())void startNextQueuedSubmission()}catch{}
-}
-function nextQueuedMessage(){return conversationStore.nextQueued()}
-function queueStartNeedsResume(error){return /resume the thread before starting a queued message/i.test(error?.message||'')}
-async function startNextQueuedSubmission(){
-  const threadId=state.active?.id;if(!threadId||composerInputLocked()||activeTurnId()||queueStartInFlight)return;
-  const record=nextQueuedMessage();if(!record)return;
-  const context=conversationStore.context(),request={threadId,clientUserMessageId:record.clientUserMessageId};queueStartInFlight=request;
-  ingestConversation({type:'delivery',clientUserMessageId:record.clientUserMessageId,status:'starting',context});
-  try{
-    let result;
-    try{result=await conversationController.request('thread/queue/start',{threadId,queuedSubmissionId:record.queuedSubmissionId,...speedRequestPolicy(),...(usesApiApprovalModels()?permissionTurnPolicy(state.active.cwd):{})})}
-    catch(error){if(!queueStartNeedsResume(error)||!conversationStore.isCurrent(context))throw error;await resumeActiveThread();result=await conversationController.request('thread/queue/start',{threadId,queuedSubmissionId:record.queuedSubmissionId,...speedRequestPolicy(),...(usesApiApprovalModels()?permissionTurnPolicy(state.active.cwd):{})})}
-    if(!conversationStore.isCurrent(context))return;
-    const turn=result.result.turn;
-    ingestConversation({type:'accepted',clientUserMessageId:record.clientUserMessageId,turnId:turn?.id,turn,context});
-    void syncThreadQueue(threadId);
-  }catch(error){
-    if(conversationStore.isCurrent(context)){
-      ingestConversation({type:'delivery',clientUserMessageId:record.clientUserMessageId,status:isExplicitRejection(error)?'queued':'awaiting-confirmation',context});
-      if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200);
-    }
-    scheduleActiveThreadSync(0);
-  }finally{if(queueStartInFlight===request)queueStartInFlight=null}
-}
-async function steerActiveTurn({threadId,turnId,input,clientUserMessageId}){
-  const context=conversationStore.context(),params={threadId,expectedTurnId:turnId,input,clientUserMessageId};
-  try{return await conversationController.send({method:'turn/steer',params,clientUserMessageId,kind:'steer'})}
-  catch(error){if(bridgeErrorCode(error)!==THREAD_NOT_FOUND||!conversationStore.isCurrent(context))throw error}
-  await resumeActiveThread();return conversationController.send({method:'turn/steer',params,clientUserMessageId,kind:'steer'});
-}
+function syncThreadQueue(threadId=state.active?.id){return conversationActions.syncQueue(threadId)}
+function startNextQueuedSubmission(){return conversationActions.startQueued()}
+function interruptActiveTurn(){return conversationActions.interrupt()}
 
-async function interruptActiveTurn(){
-  if(composerInputLocked())return;
-  const threadId=state.active?.id,turnId=activeTurnId();if(!threadId||!turnId)return;
-  try{
-    await rpc('turn/interrupt',{threadId,turnId});
-    if(state.active?.id===threadId)ingestConversation({type:'interruptedByUser',turnId});
-  }
-  catch(error){if(state.active?.id===threadId&&!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200)}
-  finally{if(state.active?.id===threadId)scheduleActiveThreadSync(0)}
-}
 async function submitPrompt(event){
-  if(composerInputLocked()){event.preventDefault();return}
+  if(composerInputLocked()){event.preventDefault();return {status:'blocked'}}
   event.preventDefault();closeComposerAutocomplete();closePermissionMenu();
   const input=$('#prompt'),text=input.value.trim(),turnId=activeTurnId(),immediate=Boolean(event.immediate);
-  if(turnId&&!text){await interruptActiveTurn();return}if(!text)return;
+  if(turnId&&!text){await interruptActiveTurn();return {status:'interrupted'}}if(!text)return {status:'empty'};
   const mentions=state.composerMentions,inputItems=[{type:'text',text}],clientUserMessageId=event.clientUserMessageId||createClientUserMessageId();
   input.value='';state.composerMentions=[];renderContextTray();resizePrompt();
   const restoreInput=()=>{if(!input.value){input.value=text;state.composerMentions=mentions;renderContextTray();resizePrompt()}};
@@ -968,10 +903,9 @@ async function submitPrompt(event){
     const threadId=state.active?.id,kind=immediate?'steer':'queue';
     ingestConversation({type:'submit',clientUserMessageId,input:inputItems,kind});
     try{
-      if(immediate)await steerActiveTurn({threadId,turnId,input:inputItems,clientUserMessageId});
-      else{await conversationController.send({method:'thread/queue/add',params:{threadId,input:inputItems,clientUserMessageId},clientUserMessageId,kind});if(!activeTurnId())void startNextQueuedSubmission()}
-    }catch(error){if(state.active?.id===threadId&&isExplicitRejection(error))restoreInput();if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200)}
-    return;
+      const result=await conversationActions.send({threadId,turnId,input:inputItems,clientUserMessageId,immediate});
+      return {status:conversationStore.state.submissions.get(clientUserMessageId)?.status||'awaiting-confirmation',result};
+    }catch(error){if(state.active?.id===threadId&&isExplicitRejection(error))restoreInput();if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200);return {status:isExplicitRejection(error)?'failed':'awaiting-confirmation'}}
   }
   ensureConversationContext();const context=conversationStore.context();let started=false;
   if(state.active)ingestConversation({type:'submit',clientUserMessageId,input:inputItems,kind:'start'});
@@ -984,12 +918,14 @@ async function submitPrompt(event){
       rememberActiveThread(state.active.id);syncActiveThreadRoute(state.active.id);state.threads.unshift(state.active);renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML='';
     }else if(state.active.canAcceptDirectInput!==true)await resumeActiveThread();
     const threadId=state.active.id,policy=modelRequestPolicy(true),pendingModel=modelSettings.pending(threadId),modelVersion=modelSettings.beginRead();
-    started=true;await conversationController.send({method:'turn/start',params:{threadId,clientUserMessageId,input:inputItems,...policy,cwd:state.active.cwd,...permissionTurnPolicy(state.active.cwd)},clientUserMessageId,kind:'start'});
+    started=true;await conversationActions.send({threadId,input:inputItems,clientUserMessageId,params:{...policy,cwd:state.active.cwd,...permissionTurnPolicy(state.active.cwd)}});
     modelSettings.confirm(threadId,policy,pendingModel,modelVersion);if(state.active?.id===threadId)renderModels();
+    return {status:conversationStore.state.submissions.get(clientUserMessageId)?.status||'awaiting-confirmation'};
   }catch(error){
     if(!error.staleConversation&&(!started||isExplicitRejection(error)))restoreInput();
     if(!started)ingestConversation({type:'delivery',clientUserMessageId,status:'failed',context});
     if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200);
+    return {status:isExplicitRejection(error)?'failed':'awaiting-confirmation'};
   }
 }
 

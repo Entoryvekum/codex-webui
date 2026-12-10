@@ -1,4 +1,38 @@
 /* Current ChatGPT/Codex desktop sidebar and profile footer. */
+.profile-copy-dialog p {
+  overflow-wrap: anywhere;
+}
+.profile-copy-description,
+.profile-copy-status {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--app-text-secondary);
+}
+.profile-copy-field {
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+}
+.profile-copy-field select {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--app-border-default);
+  border-radius: 8px;
+  background: var(--app-input);
+  color: var(--app-text);
+}
+.profile-copy-status:empty {
+  display: none;
+}
+.profile-copy-dialog .confirm-actions {
+  flex-wrap: wrap;
+}
+.profile-copy-dialog .confirm-actions a {
+  margin-right: auto;
+  color: var(--app-link);
+  font-size: 13px;
+}
 .topbar {
   grid-template-columns: minmax(0, 1fr) auto;
   background: var(--app-main);
@@ -425,7 +459,9 @@ body.resizing-panels iframe {
 .thread-action-menu {
   position: fixed;
   z-index: 220;
-  width: 148px;
+  width: max-content;
+  min-width: 180px;
+  max-width: calc(100vw - 16px);
   padding: 4px;
   border: 1px solid var(--app-border-default);
   border-radius: 10px;
@@ -447,6 +483,11 @@ body.resizing-panels iframe {
   color: var(--app-text);
   font-size: 13px;
   text-align: left;
+  white-space: nowrap;
+}
+.thread-action-menu button:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 .thread-action-menu button:hover,
 .thread-action-menu button:focus-visible {

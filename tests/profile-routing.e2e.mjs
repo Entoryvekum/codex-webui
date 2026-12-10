@@ -64,7 +64,13 @@ input.on('line', line => {
       : message.method === 'thread/list'
         ? { data: message.params.modelProviders?.includes(provider) ? [{ id: 'thread-' + provider, modelProvider: provider }] : [] }
         : message.method === 'thread/read'
-          ? { thread: { id: message.params.threadId, modelProvider: message.params.threadId.replace(/^thread-/, '') } }
+          ? { thread: { id: message.params.threadId, modelProvider: message.params.threadId.replace(/^thread-/, ''), model, status: { type: 'idle' } } }
+        : message.method === 'thread/queue/list'
+          ? { data: [], nextCursor: null }
+        : message.method === 'thread/turns/list'
+          ? { data: [{ id: 'last-turn', status: 'completed' }], nextCursor: null }
+        : message.method === 'thread/fork'
+          ? { thread: { id: 'copied-' + provider + '-' + message.id, modelProvider: provider, model: message.params.model }, model: message.params.model }
       : {};
   process.stdout.write(JSON.stringify({ id: message.id, result }) + '\\n');
 });
@@ -106,6 +112,22 @@ try {
   const missing = await fetch(`http://127.0.0.1:${port}/api/health?profile=missing`);
   const missingBody = await missing.json();
   const threadIds = [defaultThreads.data[0]?.id, workThreads.data[0]?.id, reviewThreads.data[0]?.id];
+  const profiles = await fetch(`http://127.0.0.1:${port}/api/profiles`).then(response => response.json());
+  const copy = async (profile, params) => {
+    const response = await fetch(`http://127.0.0.1:${port}/api/thread/copy-profile${profile ? '?profile=' + profile : ''}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(params),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const copyParams = { threadId: 'thread-openai', targetProfile: 'work', operationId: 'http-copy-operation-0001' };
+  const copied = await copy(null, copyParams), repeated = await copy(null, copyParams);
+  const foreign = await copy('work', { ...copyParams, targetProfile: null });
+  const wrongMethod = await fetch(`http://127.0.0.1:${port}/api/thread/copy-profile`);
+  const unauthorized = await fetch(`http://127.0.0.1:${port}/api/profiles`, { headers: { host: 'codex.example.com' } });
+  if (profiles.data?.length !== 3 || copied.status !== 200 || copied.body.thread?.modelProvider !== 'local' || copied.body.model !== 'model-default' || copied.body.thread?.id !== repeated.body.thread?.id || foreign.status !== 400 || !/Thread not found/.test(foreign.body.error) || wrongMethod.status !== 405 || unauthorized.status !== 401) {
+    throw new Error('Cross-profile HTTP boundary failed: ' + JSON.stringify({ profiles, copied, repeated, foreign, method: wrongMethod.status, auth: unauthorized.status }));
+  }
+  console.log('Cross-profile HTTP: copy, deduplication, source provider, methods and authentication passed.');
   console.log(JSON.stringify({ defaultModel, workModel, reviewModel, defaultAgain, threadIds, crossProviderError, invalidStatus: invalid.status, invalidError: invalidBody.error, missingStatus: missing.status, missingError: missingBody.error }, null, 2));
   if (defaultModel !== 'model-default' || defaultAgain !== 'model-default' || workModel !== 'model-work' || reviewModel !== 'model-deep-review_2' || JSON.stringify(threadIds) !== JSON.stringify(['thread-openai', 'thread-local', 'thread-bifrost']) || !/Thread not found/.test(crossProviderError) || invalid.status !== 400 || !/Invalid Codex profile/.test(invalidBody.error || '') || missing.status !== 404 || missingBody.error !== 'Codex profile not found: missing') process.exitCode = 1;
 } finally {

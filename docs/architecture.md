@@ -80,3 +80,26 @@ timeline contracts, edit recovery and transport delivery failures.
 preferences. Separators support pointer capture, keyboard adjustments and a
 double-click reset. Viewport limits temporarily clamp the layout without
 overwriting the saved widths; mobile drawers and overlay panels keep their CSS sizing.
+
+## Continuing in another profile
+
+`profile-transfer-service.ts` coordinates native full-history forks between the
+configured profiles. `GET /api/profiles` returns names and provider IDs only;
+`POST /api/thread/copy-profile` shares the regular browser authentication boundary.
+The browser cannot supply a native provider override or a rollout path.
+
+The source provider, idle status, external ownership and queue are checked before
+target initialization and again immediately before forking. A shared copy guard
+blocks WebUI mutations during the operation. The last settled turn bounds the
+native snapshot without transferring history through the browser. Native fork
+assigns a new thread ID, preserves the model ID and defers automatic goal continuation.
+The source and its subagents remain in their original provider. WebUI never directly
+rewrites persisted history or database rows, and no model turn is started.
+An external CLI may retain ownership if its activity is verified idle; the copy
+never resumes or takes ownership of that source.
+
+Recent operation IDs deduplicate copies in memory for the current server process. Unknown
+delivery is never retried automatically. After a lost response the dialog offers
+the target profile so users can inspect it before starting a new operation.
+`bun run test:profile-transfer-native` exercises both directions with temporary
+histories, shell-only turns and a local provider tripwire that must receive zero requests.

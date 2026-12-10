@@ -29,6 +29,7 @@ type CodexRuntimeOptions = {
   cleanup?: () => void;
   approvalModelRouter?: ApprovalModelRouter;
   codexArgs?: string[];
+  isThreadCopying?: (threadId: string) => boolean;
 };
 
 export class CodexRuntime {
@@ -53,6 +54,7 @@ export class CodexRuntime {
   private stdoutBuffer = "";
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
+  private initializing: Promise<void> | null = null;
 
   constructor(readonly profile: string | null, private readonly options: CodexRuntimeOptions) {
     this.codexSessionsRoot = options.defaultSessionsRoot;
@@ -111,7 +113,8 @@ export class CodexRuntime {
       }
       else this.restartTimer = setTimeout(() => this.start(), 1000);
     });
-    this.initialize().catch(error => {
+    this.initializing = this.initialize();
+    this.initializing.catch(error => {
       console.error(`${this.logPrefix()} initialize failed`, error);
       this.terminate();
     });
@@ -193,6 +196,10 @@ export class CodexRuntime {
         if (!isAllowedBrowserRpcMethod(message.method)) throw new Error("RPC method is not available to browser clients");
         const method = message.method;
         let params = message.params || {};
+        if (this.options.isThreadCopying?.(params.threadId) &&
+          (THREAD_INPUT_METHODS.has(method) || ['thread/fork', 'thread/name/set', 'thread/delete'].includes(method))) {
+          throw new Error('This chat is being copied. Try again when it finishes.');
+        }
         const hasApprovalModel = Object.hasOwn(params, "approvalModel");
         const approvalModel = hasApprovalModel ? normalizeApprovalModel(params.approvalModel) : null;
         if (hasApprovalModel) {
@@ -279,6 +286,90 @@ export class CodexRuntime {
   async handleClient(client: WebSocket, message: any) {
     try { client.send(JSON.stringify(await this.dispatchBrowserMessage(message))); }
     catch (error) { client.send(JSON.stringify(rpcErrorPayload(message?.id, error))); }
+  }
+
+  async readyForProfileCopy() {
+    this.start();
+    await this.initializing;
+    if (!this.connected) throw new Error("Codex is not connected");
+  }
+
+  async inspectProfileCopy(threadId: string) {
+    const metadata = await this.request("thread/read", { threadId, includeTurns: false });
+    this.assertResultProvider(metadata);
+    const thread = metadata.thread;
+    if (thread?.id !== threadId || !["idle", "notLoaded"].includes(thread.status?.type)) {
+      throw new Error("Only idle chats can be copied to another profile.");
+    }
+    this.recordThreadPathsFromRpc(metadata);
+    const ownership = await this.readThreadInputStatus(threadId, true);
+    if (ownership.locked === true) {
+      // Copying is read-only for the source. An idle CLI may keep its writer
+      // open; require verified execution activity rather than taking ownership.
+      const activity = await this.readThreadActivities([threadId]);
+      if (activity.data[0]?.activity !== 'idle')
+        throw createBridgeError(THREAD_INPUT_LOCKED_MESSAGE, THREAD_ACTIVE_WRITER);
+    } else if (ownership.locked !== false)
+      throw new Error("Could not verify that this chat is idle. Try again.");
+    if (
+      [...this.pendingServerRequests.values()].some(
+        (request) => request.params?.threadId === threadId,
+      )
+    ) {
+      throw new Error("Only idle chats can be copied to another profile.");
+    }
+    const queue = await this.request("thread/queue/list", { threadId, limit: 1 });
+    if (!Array.isArray(queue.data) || queue.data.length || queue.nextCursor) {
+      throw new Error("Send or remove queued messages before copying this chat.");
+    }
+    const page = await this.request("thread/turns/list", {
+      threadId,
+      limit: 1,
+      sortDirection: "desc",
+    });
+    const last = page.data?.[0];
+    if (
+      !Array.isArray(page.data) ||
+      (last && (!last.id || !["completed", "failed", "interrupted"].includes(last.status)))
+    ) {
+      throw new Error("Only idle chats can be copied to another profile.");
+    }
+    if (typeof thread.model !== "string" || !thread.model)
+      throw new Error("Could not determine the model used by this chat.");
+    return { thread, lastTurnId: last?.id };
+  }
+
+  async forkProfileCopy(source: { thread: any; lastTurnId?: string }) {
+    const result = await this.request("thread/fork", {
+      threadId: source.thread.id,
+      modelProvider: this.modelProvider,
+      model: source.thread.model,
+      ...(source.thread.cwd ? { cwd: source.thread.cwd } : {}),
+      ...(source.lastTurnId ? { lastTurnId: source.lastTurnId } : {}),
+      ...(source.thread.reasoningEffort
+        ? { config: { model_reasoning_effort: source.thread.reasoningEffort } }
+        : {}),
+      excludeTurns: true,
+      deferGoalContinuation: true,
+    });
+    this.assertResultProvider(result);
+    if (!result.thread?.id || result.thread.id === source.thread.id)
+      throw new Error("Codex did not create a separate chat copy.");
+    if (result.model !== source.thread.model)
+      throw new Error("Codex did not preserve the original model ID.");
+    this.recordThreadPathsFromRpc(result);
+    if (source.thread.name && result.thread.name !== source.thread.name) {
+      try {
+        await this.request("thread/name/set", {
+          threadId: result.thread.id,
+          name: source.thread.name,
+        });
+        result.thread.name = source.thread.name;
+      } catch {
+        result.warning = "Chat copied, but its name could not be preserved.";
+      }
+    }
+    return result;
   }
 
   private async validateMessageEdit(params: any) {

@@ -15,6 +15,7 @@ import { resolveLocalImage } from "./image-service.js";
 import { CodexRuntime } from "./codex-runtime.js";
 import { prepareCodexProfileHome } from "./codex-profile-home.js";
 import { normalizeCodexProfile } from "./profile-routing.js";
+import { listTransferProfiles, ProfileTransferService } from './profile-transfer-service.js';
 import { ApprovalModelRouter, prepareApprovalModelRouter } from "./approval-model-router.js";
 import {
   createPasswordSession,
@@ -84,11 +85,14 @@ function codexRuntime(profile: string | null) {
       cleanup: preparedHome?.cleanup,
       approvalModelRouter: approvalRouting?.router,
       codexArgs: approvalRouting?.args,
+      isThreadCopying: threadId => profileTransfers.isCopying(threadId),
     });
     runtimes.set(key, runtime);
   }
   return runtime;
 }
+
+const profileTransfers = new ProfileTransferService({ codexHome, runtime: codexRuntime });
 
 function readJsonBody(req: IncomingMessage, maxBytes = 256_000) {
   return new Promise<any>((resolvePromise, reject) => {
@@ -308,6 +312,24 @@ const server = createServer(async (req, res) => {
     res.write(`data: ${JSON.stringify({ type: "bridge/status", status: runtime.connected ? "connected" : "connecting", profile })}\n\n`);
     runtime.replayPendingServerRequests(message => res.write(`data: ${JSON.stringify(message)}\n\n`));
     req.on("close", () => runtime.sseClients.delete(res));
+    return;
+  }
+  if (url.pathname === '/api/profiles' || url.pathname === '/api/thread/copy-profile') {
+    const method = url.pathname === '/api/profiles' ? 'GET' : 'POST';
+    if (req.method !== method) {
+      res.writeHead(405, { 'content-type': 'application/json; charset=utf-8', 'x-content-type-options': 'nosniff', allow: method });
+      res.end(JSON.stringify({ error: 'Method not allowed' })); return;
+    }
+    try {
+      const result = method === 'GET'
+        ? { data: await listTransferProfiles(codexHome) }
+        : await profileTransfers.copy(profile, await readJsonBody(req, 4096));
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+      res.end(JSON.stringify(result));
+    } catch (error) {
+      res.writeHead(400, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+      res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+    }
     return;
   }
   if (url.pathname === "/api/rpc" || url.pathname === "/api/codex/respond") {

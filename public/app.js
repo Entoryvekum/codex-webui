@@ -1,5 +1,6 @@
 import { createBridgeTransport, transportSwitchError } from './bridge.js';
 import { mountPanelResize } from './panel-resize.js';
+import { mountProfileTransfer } from './profile-transfer.js';
 import { createApprovalView } from './conversation/approvals-view.js';
 import { createConversationDiagnostics } from './conversation/diagnostics.js';
 import { mountConversationDiagnostics } from './conversation/diagnostics-view.js';
@@ -202,6 +203,19 @@ let sidePanelReturnFocus = null,
 let bottomPanelLastView = null;
 let sidebarLayoutMobile = null;
 let pendingFullAccessAction = 'select';
+const profileTransfer = mountProfileTransfer({
+  dialog: $('#profileCopyDialog'),
+  profile: codexProfile,
+  fetch: (...args) => fetch(...args),
+  translate: t,
+  canCopy: canCopyThreadToProfile,
+  canNavigate: () =>
+    !$('#prompt').value &&
+    !document.querySelector('.user-message-editor') &&
+    !conversationStore.state.activeTurnId &&
+    !conversationStore.pending().length,
+  navigate: (path) => location.assign(path),
+});
 let settingsMobileLayout = matchMedia('(max-width:480px)').matches;
 const createTerminalState = (hostId, panelId) => ({
   hostId,
@@ -1818,6 +1832,7 @@ function toggleThreadActionMenu(thread, anchor) {
   threadActionTarget = thread;
   threadActionAnchor = anchor;
   anchor.setAttribute('aria-expanded', 'true');
+  $('#copyProfileAction').disabled = !canCopyThreadToProfile(thread.id);
   positionThreadActionMenu(anchor);
   $('#renameThreadAction').focus();
 }
@@ -2055,7 +2070,19 @@ function sidebarThreadActivity(threadId) {
   if (requests.length) return 'waitingOnUserInput';
   return threadActivities.get(threadId);
 }
+function canCopyThreadToProfile(threadId) {
+  return (
+    sidebarThreadActivity(threadId) === 'idle' &&
+    !(
+      state.active?.id === threadId &&
+      (conversationStore.state.activeTurnId || conversationStore.pending().length)
+    )
+  );
+}
 function renderThreadActivities() {
+  if (threadActionTarget)
+    $('#copyProfileAction').disabled = !canCopyThreadToProfile(threadActionTarget.id);
+  profileTransfer.refresh();
   refreshSideTaskStatuses();
   const counts = new Map();
   for (const thread of state.threads) {
@@ -4327,6 +4354,12 @@ $('#renameThreadAction').onclick = () => {
   const thread = threadActionTarget;
   if (thread) beginThreadRename(thread);
 };
+$('#copyProfileAction').onclick = () => {
+  const thread = threadActionTarget,
+    anchor = threadActionAnchor;
+  closeThreadActionMenu();
+  if (thread) void profileTransfer.open(thread, anchor);
+};
 $('#deleteThreadAction').onclick = () => {
   const thread = threadActionTarget;
   if (thread) openThreadDeleteDialog(thread);
@@ -4370,7 +4403,7 @@ document.addEventListener('click', (event) => {
 });
 addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
-  if ($('#threadDeleteDialog').open) {
+  if ($('#threadDeleteDialog').open || $('#profileCopyDialog').open) {
     event.stopImmediatePropagation();
     return;
   }

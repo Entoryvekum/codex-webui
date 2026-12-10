@@ -2478,6 +2478,36 @@ describe('load all conversation history',()=>{
   }
 });
 
+describe('cross-profile continuation',()=>{
+  for(const transport of ['ws','sse'])test(`${transport} enables copying only idle chats and preserves a draft while offering the completed copy`,async()=>{
+    const tab=await createTab(transport,'copy-source',payload=>{
+      if(payload.method==='thread/list')return rpcReply(payload,{data:[{id:'copy-source',name:'Copy source',cwd:'/tmp/shared-project',activity:'idle'}]});
+      return historyRpcResult(payload);
+    });
+    try{
+      tab.api.state.connected=true;await tab.api.loadInitial();
+      const originalFetch=tab.dom.window.fetch,requests:any[]=[];
+      tab.dom.window.fetch=async(url:string,options:any)=>{
+        if(url.startsWith('/api/profiles'))return Response.json({data:[{profile:null,modelProvider:'openai'},{profile:'relay',modelProvider:'relay'}]});
+        if(url.startsWith('/api/thread/copy-profile')){requests.push(JSON.parse(options.body));return Response.json({profile:'relay',thread:{id:'copied-thread'}})}
+        return originalFetch(url,options);
+      };
+      const dialog=tab.document.querySelector('#profileCopyDialog');dialog.showModal=()=>dialog.setAttribute('open','');
+      tab.document.querySelector('.thread-item[data-id="copy-source"] .thread-more').click();
+      const action=tab.document.querySelector('#copyProfileAction');expect(action.disabled).toBe(false);
+      tab.emit({type:'codex/notification',payload:{method:'thread/status/changed',params:{threadId:'copy-source',status:{type:'active',activeFlags:[]}}}});
+      expect(action.disabled).toBe(true);
+      tab.emit({type:'codex/notification',payload:{method:'thread/status/changed',params:{threadId:'copy-source',status:{type:'idle'}}}});
+      expect(action.disabled).toBe(false);action.click();await flushUi();
+      const prompt=tab.document.querySelector('#prompt');prompt.value='Preserve this unsent draft';
+      dialog.querySelector('form').dispatchEvent(new tab.dom.window.Event('submit',{bubbles:true,cancelable:true}));await flushUi();
+      expect(requests).toHaveLength(1);expect(requests[0]).toMatchObject({threadId:'copy-source',targetProfile:'relay'});
+      expect(dialog.querySelector('[data-copy-target]').getAttribute('href')).toBe('/?profile=relay&thread=copied-thread');
+      expect(prompt.value).toBe('Preserve this unsent draft');expect(tab.api.state.active.id).toBe('copy-source');
+    }finally{tab.dom.window.close()}
+  },30000);
+});
+
 describe('approval recovery after refresh',()=>{
   for(const transport of ['ws','sse']){
     test(`${transport} keeps replayed approvals before startup restores the conversation and submits the original request`,async()=>{

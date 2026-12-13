@@ -213,7 +213,10 @@ export function createConversationController({
             type: 'accepted',
             clientUserMessageId,
             turnId,
-            turn: result.turn,
+            turn:
+              result.turn && method === 'turn/start' && params.model && !result.turn.model
+                ? { ...result.turn, model: params.model }
+                : result.turn,
             context,
           });
         else

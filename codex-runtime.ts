@@ -555,6 +555,7 @@ export class CodexRuntime {
     for (const turn of turns) {
       const completion = completions.get(turn?.id);
       if (completion) Object.assign(turn, completion);
+      if (live.turnModels?.[turn?.id]) turn.model = live.turnModels[turn.id];
     }
     // An unloaded app-server can infer "interrupted" for another CLI's live
     // turn. Correct only that projection, with both matching rollout identity

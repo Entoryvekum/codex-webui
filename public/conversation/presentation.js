@@ -8,6 +8,12 @@ import {
 import lottie from 'lottie-web/build/player/lottie_light.js';
 import { UNSAFE_MESSAGE_EDIT } from './edit-policy.js';
 import { createActivityOutputs } from './activity-outputs.js';
+import {
+  turnDurationMs,
+  formatWorkedDuration,
+  completionDate,
+  formatCompletionTime,
+} from './turn-summary.js';
 
 // Content and interaction presenters. All arguments are view caches, display
 // helpers, or explicit user-action callbacks; no protocol merging occurs here.
@@ -32,22 +38,6 @@ export function createConversationPresentation({
 }) {
   const activityOutputs = createActivityOutputs(renderActivityOutput),
     motionRequests = new WeakMap();
-  function formatWorkedDuration(durationMs) {
-    if (!Number.isFinite(durationMs) || durationMs < 0) return null;
-    const seconds = Math.floor(durationMs / 1000);
-    if (seconds <= 60) return null;
-    const minutes = Math.floor(seconds / 60),
-      rest = seconds % 60;
-    return rest ? `${minutes}m ${rest}s` : `${minutes}m`;
-  }
-  function turnDurationMs(turn = {}) {
-    if (Number.isFinite(turn.durationMs)) return turn.durationMs;
-    if (Number.isFinite(turn.startedAt) && Number.isFinite(turn.completedAt))
-      return Math.max(0, (turn.completedAt - turn.startedAt) * 1000);
-    if (Number.isFinite(turn.startedAtMs) && Number.isFinite(turn.completedAtMs))
-      return Math.max(0, turn.completedAtMs - turn.startedAtMs);
-    return undefined;
-  }
   function codexErrorType(error) {
     const info = error?.codexErrorInfo;
     if (!info) return '';
@@ -87,11 +77,14 @@ export function createConversationPresentation({
       );
     return [heading, ...details].join('\n');
   }
-  function syncWorkedForDivider(turnId, durationMs, status, error) {
+  function syncWorkedForDivider(turnId, durationMs, status, error, metadata) {
     const turn = state.turns.get(turnId),
       divider = state.dividers.get(turnId);
     if (!turn || !divider) return;
     if (Number.isFinite(durationMs)) turn.dataset.durationMs = String(durationMs);
+    const ended = completionDate(metadata);
+    if (ended) turn.dataset.completedAt = ended.toISOString();
+    if (metadata?.model) turn.dataset.model = metadata.model;
     if (status) turn.dataset.status = status;
     if (error) turn.dataset.errorMessage = failedTurnNote(error);
     else if (status && status !== 'failed') delete turn.dataset.errorMessage;
@@ -99,8 +92,26 @@ export function createConversationPresentation({
     divider.hidden = !terminal;
     const duration = formatWorkedDuration(Number(turn.dataset.durationMs)),
       label = divider.querySelector('span');
-    label.hidden = !duration;
-    label.textContent = duration ? `Worked for ${duration}` : '';
+    label.hidden = false;
+    label.dataset.i18nIgnore = '';
+    const endedAt = turn.dataset.completedAt ? new Date(turn.dataset.completedAt) : null;
+    label.replaceChildren();
+    label.append(t(duration ? `Worked for ${duration}` : 'Worked for unknown duration'));
+    if (endedAt) {
+      const time = document.createElement('time');
+      time.dateTime = endedAt.toISOString();
+      time.textContent = formatCompletionTime(
+        endedAt,
+        new Date(),
+        document.documentElement.lang || 'en',
+      );
+      time.title = endedAt.toLocaleString();
+      label.append(' · ', time);
+    }
+    const model = document.createElement('span');
+    model.dataset.turnModel = '';
+    model.textContent = turn.dataset.model || t('Unknown model');
+    label.append(' · ', model);
     const note = turn.querySelector('[data-turn-end-note]'),
       message =
         turn.dataset.status === 'failed'

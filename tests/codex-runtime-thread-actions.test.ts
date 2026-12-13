@@ -353,8 +353,10 @@ describe("Codex thread actions", () => {
     const line = (payload: any) => JSON.stringify({ timestamp: "2026-09-09T12:00:00.000Z", type: "event_msg", payload }) + "\n";
     writeFileSync(path,
       line({ type: "task_started", turn_id: "failed-turn", started_at: 10 })
+      + JSON.stringify({ type: 'turn_context', payload: { turn_id: 'failed-turn', model: 'historical-model-one' } }) + '\n'
       + line({ type: "task_complete", turn_id: "failed-turn", started_at: 10, completed_at: 13, duration_ms: 3000, error: { message: "Too many attempts.", codex_error_info: { response_too_many_failed_attempts: { http_status_code: 429 } } } })
       + line({ type: "task_started", turn_id: "stopped-turn", started_at: 20 })
+      + JSON.stringify({ type: 'turn_context', payload: { turn_id: 'stopped-turn', model: 'historical-model-two' } }) + '\n'
       + line({ type: "token_count", info: { last_token_usage: { total_tokens: 456, input_tokens: 400, output_tokens: 56 }, total_token_usage: { total_tokens: 9000 }, model_context_window: 1000 } })
       + line({ type: "turn_aborted", turn_id: "stopped-turn", started_at: 20, completed_at: 22, duration_ms: 2000, reason: "interrupted" }),
     );
@@ -365,8 +367,8 @@ describe("Codex thread actions", () => {
     try {
       const response = await runtime.dispatchBrowserMessage({ type: "rpc", id: 80, method: "thread/read", params: { threadId: "history-thread", includeTurns: true } });
       expect(response.result.thread.turns).toEqual([
-        { id: "failed-turn", status: "failed", items: [], durationMs: 3000, startedAt: 10, completedAt: 13, error: { message: "Too many attempts.", codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } } } },
-        { id: "stopped-turn", items: [], status: "interrupted", durationMs: 2000, startedAt: 20, completedAt: 22 },
+        { id: "failed-turn", model: 'historical-model-one', status: "failed", items: [], durationMs: 3000, startedAt: 10, completedAt: 13, error: { message: "Too many attempts.", codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } } } },
+        { id: "stopped-turn", model: 'historical-model-two', items: [], status: "interrupted", durationMs: 2000, startedAt: 20, completedAt: 22 },
       ]);
       expect(response.result.contextUsage).toMatchObject({ tokenUsage: { last: { totalTokens: 456 }, total: { totalTokens: 9000 }, modelContextWindow: 1000 } });
       const live = await runtime.dispatchBrowserMessage({ type: 'rpc', id: 81, method: 'host/thread/live', params: { threadId: 'history-thread' } });

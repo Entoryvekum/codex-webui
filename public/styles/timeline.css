@@ -334,5 +334,6 @@
   border-top: 1px solid var(--app-border-default);
 }
 .worked-for-divider > span {
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }

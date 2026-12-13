@@ -344,7 +344,13 @@ const conversationView = createConversationView({
   finishActivity: updateActivitySummary,
   disposeItem: disposeActivity,
   finishTurn: (turn) =>
-    syncWorkedForDivider(turn.id, turnDurationMs(turn), turn.status, turn.error || turn.failure),
+    syncWorkedForDivider(
+      turn.id,
+      turnDurationMs(turn),
+      turn.status,
+      turn.error || turn.failure,
+      turn,
+    ),
   itemChanged: (item, turnId) => {
     if (item.type === 'fileChange') {
       for (const change of item.changes || [])
@@ -2970,6 +2976,10 @@ function onNotification(method, p) {
   )
     recordContextUsage(p.threadId, p.tokenUsage);
   ensureConversationContext();
+  if (method === 'turn/started' && p.turn && !p.turn.model) {
+    const model = modelSettings.current(state.active).model;
+    if (model) p = { ...p, turn: { ...p.turn, model } };
+  }
   if (state.active && conversationController.notify(method, p)) {
     renderPendingServerRequests();
     if (method === 'turn/started') scheduleActiveThreadSync(0);
@@ -4595,6 +4605,7 @@ function refreshLocalizedRuntime() {
   filesPanel.render();
   renderThreads();
   renderConversationHistoryControl();
+  for (const turnId of state.dividers.keys()) syncWorkedForDivider(turnId);
   if (pendingDeleteThread)
     $('#threadDeleteDescription').textContent = t('This will permanently delete “{title}”.', {
       title: pendingDeleteThread.title,

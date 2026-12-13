@@ -5,6 +5,8 @@ const ZH_CN = Object.create(null);
 
 Object.assign(ZH_CN, {
   "Conversation diagnostics": "对话诊断",
+  "Worked for unknown duration": "处理耗时未知",
+  "Unknown model": "未知模型",
   "Recent event metadata only; no message content": "仅包含近期事件信息，不含消息正文",
   "Export": "导出",
   "Awaiting confirmation": "等待确认",

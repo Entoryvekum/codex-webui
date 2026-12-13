@@ -60,6 +60,16 @@ test('a lost response keeps one submission without automatic retry', async () =>
   expect(store.pending()[0].status).toBe('awaiting-confirmation'); expect(network.calls).toHaveLength(1);
 });
 
+test('a started turn retains its requested model after later turns switch models',async()=>{
+  const {store,network,controller}=setup();
+  const first=controller.send({method:'turn/start',params:{threadId:'thread',model:'first-model',input:user().content},clientUserMessageId:'first'});
+  network.calls[0].resolve({turn:{id:'first-turn',status:'inProgress',items:[]}});await first;
+  controller.notify('turn/completed',{threadId:'thread',turn:{id:'first-turn',status:'completed',items:[]}});
+  const second=controller.send({method:'turn/start',params:{threadId:'thread',model:'second-model',input:user().content},clientUserMessageId:'second'});
+  network.calls[1].resolve({turn:{id:'second-turn',status:'inProgress',items:[]}});await second;
+  expect(store.turn('first-turn').model).toBe('first-model');expect(store.turn('second-turn').model).toBe('second-model');
+});
+
 test('explicit rejection remains distinguishable from unknown delivery', async () => {
   const { store, network, controller } = setup();
   const pending = controller.send({ method: 'turn/start', params: { input: user().content }, clientUserMessageId: 'client-one' });

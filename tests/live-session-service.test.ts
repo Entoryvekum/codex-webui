@@ -7,6 +7,18 @@ import { LiveSessionStore, parseRollout } from "../live-session-service.js";
 const line = (type: string, payload: any, timestamp = "2026-08-11T06:26:25.000Z") => JSON.stringify({ timestamp, type, payload }) + "\n";
 
 describe('cursor-based live changes',()=>{
+  test('restores the model separately for each turn and derives terminal timing from event timestamps',()=>{
+    const state=parseRollout(
+      line('event_msg',{type:'task_started',turn_id:'a'},'2026-12-13T10:00:00Z')
+      +line('turn_context',{turn_id:'a',model:'first-model'})
+      +line('event_msg',{type:'task_complete',turn_id:'a'},'2026-12-13T10:00:04Z')
+      +line('event_msg',{type:'task_started',turn_id:'b'},'2026-12-13T11:00:00Z')
+      +line('turn_context',{turn_id:'b',model:'second-model'})
+      +line('event_msg',{type:'turn_aborted',turn_id:'b'},'2026-12-13T11:00:02Z'));
+    expect(state.terminalTurns.get('a')).toMatchObject({model:'first-model',startedAt:Date.parse('2026-12-13T10:00:00Z')/1000,completedAt:Date.parse('2026-12-13T10:00:04Z')/1000});
+    expect(state.terminalTurns.get('b')).toMatchObject({model:'second-model'});
+    expect(state.turnModels.get('a')).toBe('first-model');
+  });
   test('paginated logs keep native item IDs and order instead of inventing tools from raw model calls',()=>{
     const canonical=(item:any)=>line('event_msg',{type:'item_completed',turn_id:'turn',item,started_at_ms:1000,completed_at_ms:1100});
     const state=parseRollout(

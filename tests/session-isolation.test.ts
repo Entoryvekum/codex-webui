@@ -969,6 +969,28 @@ describe('context usage observation',()=>{
 });
 
 describe('assistant completion controls',()=>{
+  for(const transport of ['ws','sse'])test(`${transport} always shows elapsed time and keeps each turn's completion time and model`,async()=>{
+    const tab=await createTab(transport,'turn-metadata');
+    try{
+      tab.api.state.active.model='model-one';
+      tab.api.notify('turn/started',{threadId:'turn-metadata',turn:{id:'one',status:'inProgress',items:[]}});
+      tab.api.notify('turn/completed',{threadId:'turn-metadata',turn:{id:'one',status:'completed',durationMs:4000,completedAt:new Date(2025,0,2,3,4).getTime()/1000,items:[]}});
+      const summary=tab.document.querySelector('[data-turn-id="one"] [data-worked-for-divider]');
+      expect(summary.hidden).toBe(false);expect(summary.textContent).toContain('Worked for 4s');
+      expect(summary.querySelector('time').textContent).toBe('2025/1/2 03:04');
+      expect(summary.querySelector('[data-turn-model]').textContent).toBe('model-one');
+      tab.api.state.active.model='model-two';
+      tab.api.syncTurnSnapshot({id:'two',status:'completed',durationMs:0,model:'model-two',items:[]});
+      expect(summary.querySelector('[data-turn-model]').textContent).toBe('model-one');
+      expect(tab.document.querySelector('[data-turn-id="two"] [data-worked-for-divider]').textContent).toContain('Worked for 0s');
+      tab.api.syncTurnSnapshot({id:'unknown',status:'interrupted',items:[]});
+      expect(tab.document.querySelector('[data-turn-id="unknown"] [data-worked-for-divider]').textContent).toContain('Worked for unknown duration');
+      tab.dom.window.__codexWebuiI18n.setPreference('zh-CN');await flushUi();
+      expect(summary.textContent).toContain('处理耗时 4s');
+      expect(summary.querySelector('time').textContent).toBe('2025年1月2日 03:04');
+      expect(summary.querySelector('[data-turn-model]').textContent).toBe('model-one');
+    }finally{tab.dom.window.close()}
+  },30000);
   for(const transport of ['ws','sse'])for(const phase of [undefined,'final_answer'])test(`${transport} keeps a completed ${phase||'phase-less'} message provisional until the turn completes`,async()=>{
     const threadId='provisional-thread',turnId='provisional-turn',tab=await createTab(transport,threadId,undefined,{profile:'bifrost'});
     const notify=(method:string,params:any)=>tab.api.notify(method,{threadId,...params});

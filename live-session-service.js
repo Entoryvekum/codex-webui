@@ -37,6 +37,7 @@ function newState() {
     patchSequence: 0,
     lastEventAt: null,
     terminalTurns: new Map(),
+    turnModels: new Map(),
     contextUsage: { tokenUsage: null, updatedAt: null, awaitingUsageAfterCompaction: false },
     generation: randomUUID(), revision: 0, itemVersions: new Map(),
   };
@@ -57,6 +58,11 @@ export function applyRolloutEvent(state, event) {
   state.revision++;
   if (typeof event.timestamp === "string") state.lastEventAt = event.timestamp;
   const payload = event.payload || {};
+  if (event.type === 'turn_context' && typeof payload.turn_id === 'string' && typeof payload.model === 'string') {
+    state.turnModels.set(payload.turn_id, payload.model);
+    if (state.turn?.id === payload.turn_id) state.turn.model = payload.model;
+    return state;
+  }
   if (event.type === 'session_meta') {
     state.canonicalItems = payload.history_mode === 'paginated';
     return state;
@@ -88,6 +94,8 @@ export function applyRolloutEvent(state, event) {
       items: [],
       ...(Number.isFinite(payload.started_at) ? { startedAt: payload.started_at } : {}),
     };
+    if (!Number.isFinite(state.turn.startedAt) && Number.isFinite(Date.parse(event.timestamp)))
+      state.turn.startedAt = Date.parse(event.timestamp) / 1000;
     return state;
   }
   if (!state.turn) return state;
@@ -103,7 +111,13 @@ export function applyRolloutEvent(state, event) {
     if (payload.error) state.turn.error = rolloutError(payload.error);
     for (const item of state.turn.items) if (item.status === "inProgress") { item.status = state.turn.status; state.itemVersions.set(item.id, state.revision) }
     state.activeCommandId = null;
-    state.terminalTurns.set(state.turn.id, terminalTurn(payload, state.turn.status));
+    const completion = terminalTurn(payload, state.turn.status);
+    if (!Number.isFinite(completion.startedAt) && Number.isFinite(state.turn.startedAt)) completion.startedAt = state.turn.startedAt;
+    if (!Number.isFinite(completion.completedAt) && Number.isFinite(Date.parse(event.timestamp)))
+      completion.completedAt = Date.parse(event.timestamp) / 1000;
+    if (state.turn.model) completion.model = state.turn.model;
+    Object.assign(state.turn, completion);
+    state.terminalTurns.set(state.turn.id, completion);
     return state;
   }
   if (event.type === "event_msg" && payload.type === "turn_aborted" && payload.turn_id === state.turn.id) {
@@ -113,7 +127,13 @@ export function applyRolloutEvent(state, event) {
     if (Number.isFinite(payload.duration_ms)) state.turn.durationMs = payload.duration_ms;
     for (const item of state.turn.items) if (item.status === "inProgress") { item.status = "interrupted"; state.itemVersions.set(item.id, state.revision) }
     state.activeCommandId = null;
-    state.terminalTurns.set(state.turn.id, terminalTurn(payload, "interrupted"));
+    const completion = terminalTurn(payload, "interrupted");
+    if (!Number.isFinite(completion.startedAt) && Number.isFinite(state.turn.startedAt)) completion.startedAt = state.turn.startedAt;
+    if (!Number.isFinite(completion.completedAt) && Number.isFinite(Date.parse(event.timestamp)))
+      completion.completedAt = Date.parse(event.timestamp) / 1000;
+    if (state.turn.model) completion.model = state.turn.model;
+    Object.assign(state.turn, completion);
+    state.terminalTurns.set(state.turn.id, completion);
     return state;
   }
   // Paginated rollouts already contain the native UI timeline. Raw model calls
@@ -200,7 +220,7 @@ export class LiveSessionStore {
 
   readMetadata(path) {
     const { state } = this.#readEntry(path);
-    return { active: state.active, turnId: state.turn?.id || null, terminalTurns: [...state.terminalTurns.values()].map(turn => structuredClone(turn)), contextUsage: structuredClone(state.contextUsage) };
+    return { active: state.active, turnId: state.turn?.id || null, turnModels: Object.fromEntries(state.turnModels), terminalTurns: [...state.terminalTurns.values()].map(turn => structuredClone(turn)), contextUsage: structuredClone(state.contextUsage) };
   }
 
   clear() { this.#entries.clear(); }
